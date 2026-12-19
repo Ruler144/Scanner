@@ -35,12 +35,13 @@ class Config:
     days: int = 30
     pre: float = 0.24
     delay: float = 0.65
+    ai: bool = False
 
     def __post_init__(self):
         u = urlsplit(self.origin)
         if self.trial:
             if (not u.port or self.origin != f"http://127.0.0.1:{u.port}"
-                    or self.mode != "demo"):
+                    or self.mode != "demo" or self.ai):
                 raise ValueError("Trial is loopback demo only")
         elif not (re.fullmatch(r"https://[a-z0-9][a-z0-9.-]{0,251}[a-z0-9](:[0-9]{1,5})?", self.origin)
                   and u.port not in (0, 443)):
@@ -61,11 +62,13 @@ def environment() -> Config:
     if mode == "hardware":
         if e.get("RADIO_FIREWALL_CONFIRMED") != "yes":
             raise ValueError("Hardware requires the network safety checks")
+        if e.get("RADIO_CLEAR_ONLY_CONFIRMED") != "yes":
+            raise ValueError("Explicitly confirm authorized clear-only receiver programming")
         if validate_ip(e["NAS_LAN_IP"]) == validate_ip(e["SCANNER_IP"]):
             raise ValueError("NAS and scanner addresses must differ")
     return Config(
         Path(e.get("RADIO_DATA", "/data")), e["RADIO_ORIGIN"], mode=mode,
-        ip=e.get("SCANNER_IP", ""), rtp_port=int(e.get("RTP_PORT", "41000")),
+        ai=e.get("RADIO_AI") == "1", ip=e.get("SCANNER_IP", ""), rtp_port=int(e.get("RTP_PORT", "41000")),
         budget=int(e.get("RADIO_BUDGET_MIB", "2048")) << 20,
         reserve=int(e.get("RADIO_RESERVE_MIB", "1024")) << 20,
         days=int(e.get("RETENTION_DAYS", "30")),

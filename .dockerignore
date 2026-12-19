@@ -1,7 +1,13 @@
+# Recorder image only. The optional worker has its own build allowlist.
 **
 !requirements.lock
 !radio/*.py
-!radio/static/*.css
-!radio/static/*.js
-!radio/static/*.svg
-!radio/static/*.html
+!radio/static/index.html
+!radio/static/app.js
+!radio/static/browse.js
+!radio/static/daily.js
+!radio/static/ai.js
+!radio/static/style.css
+!radio/static/daily.css
+!radio/static/icons.svg
+!radio/static/mark.svg
