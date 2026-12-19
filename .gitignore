@@ -1,0 +1,12 @@
+.venv/
+.env
+*.py[cod]
+__pycache__/
+.radio-demo/
+*.wav
+*.sqlite*
+*.hash
+*.egg-info/
+*.log
+.DS_Store
+wheels/

@@ -1,0 +1,189 @@
+"""One receiver thread, one bounded writer, no work per connected listener."""
+import audioop
+import queue
+import sqlite3
+import threading
+import time
+from dataclasses import asdict
+
+from .archive import Archive, StorageLimit
+from .config import Config
+from .demo import Demo, SEED_SECONDS, seed
+from .model import Channel, Clip, Receiver
+from .segment import Segmenter
+
+
+class LiveBuffer:
+    """Byte offsets are local to a process. A late client jumps to the live edge."""
+    def __init__(self):
+        self.data = bytearray()
+        self.cursor = 0
+        self.lock = threading.Lock()
+
+    def append(self, pcm: bytes):
+        with self.lock:
+            self.data.extend(pcm)
+            self.cursor += len(pcm)
+            del self.data[:-48000]
+
+    def clear(self):
+        with self.lock:
+            self.data.clear()
+
+    def levels(self):
+        # Peak envelope of the last 3 seconds at 40 ms resolution.
+        with self.lock:
+            samples = bytes(self.data).rjust(48000, b"\0")
+        return [audioop.max(samples[i:i + 640], 2) for i in range(0, 48000, 640)]
+
+    def read(self, after: int):
+        with self.lock:
+            size = self.cursor - after
+            if after < 0 or size < 0 or size > min(16000, len(self.data)):
+                size = min(4800, len(self.data))
+            return self.cursor, bytes(self.data[len(self.data) - size:])
+
+
+class Recorder:
+    def __init__(self, config: Config, archive: Archive, source: Receiver | None = None):
+        self.config = config
+        self.archive = archive
+        if source is None:
+            if config.mode == "hardware":
+                from .hardware import Hardware
+                source = Hardware(config.ip, config.rtp_port)
+            else:
+                source = Demo()
+        self.source = source
+        self.segment = Segmenter(self._enqueue, config.pre, config.delay)
+        self.live = LiveBuffer()
+        self.pending: queue.Queue[Clip | None] = queue.Queue(12)
+        self.stop = threading.Event()
+        self.writer = threading.Thread(target=self._writer, name="archive", daemon=True)
+        self.radio = threading.Thread(target=self._receive, name="receiver", daemon=True)
+        self.lock = threading.RLock()
+        self.since = time.monotonic()
+        self.online = self.seen = False
+        self.reconnects = self.gaps = self.invalid = self.dropped = self.saved = 0
+        self.last_audio = self.last_status = None
+        self.audio_time = self.status_time = float("-inf")
+        self.recording = "ready"
+        self.failed = False
+
+    def start(self):
+        # Historical demo calls use a virtual clock. Never open a hardware adapter here.
+        if self.config.mode == "demo" and self.archive.stats(self.config.days)["count"] == 0:
+            self._seed()
+        self.writer.start()
+        self.radio.start()
+
+    def _seed(self):
+        virtual = 0.0
+        base = time.time() - SEED_SECONDS
+        segment = Segmenter(self._save, self.config.pre, self.config.delay)
+
+        def advance(seconds):
+            nonlocal virtual
+            virtual += seconds
+
+        class Replay:
+            def connection(self, online):
+                if not online:
+                    segment.flush()
+
+            def status(self, xml):
+                segment.status(xml, virtual)
+
+            def audio(self, pcm, gap=False):
+                segment.audio(pcm, gap, virtual, base + virtual)
+
+        seed(Replay(), advance)
+        segment.flush()
+
+    def _enqueue(self, clip):
+        try:
+            self.pending.put_nowait(clip)
+        except queue.Full:
+            self.dropped += 1
+            self.recording = "overloaded"
+
+    def _save(self, clip):
+        try:
+            self.archive.save(clip)
+        except StorageLimit:
+            state = "limited"
+        except (OSError, sqlite3.Error):
+            state = "error"
+        else:
+            state = "ready"
+        with self.lock:
+            self.recording = state
+            if state != "ready":
+                self.dropped += 1
+            else:
+                self.saved += 1
+
+    def _writer(self):
+        while (clip := self.pending.get()) is not None:
+            self._save(clip)
+
+    def _receive(self):
+        try:
+            self.source.run(self, self.stop)
+        finally:
+            self.connection(False)
+            self.failed = not self.stop.is_set()
+
+    def close(self):
+        self.stop.set()
+        self.radio.join()
+        self.pending.put(None)
+        self.writer.join()
+
+    def connection(self, online: bool):
+        with self.lock:
+            if not online:
+                self.segment.flush()
+                self.live.clear()
+                self.audio_time = self.status_time = float("-inf")
+            elif not self.online:
+                self.reconnects += int(self.seen)
+                self.seen = True
+            self.online = online
+
+    def status(self, xml: bytes):
+        with self.lock:
+            now = time.monotonic()
+            try:
+                self.segment.status(xml, now)
+            except ValueError:
+                self.invalid += 1
+            else:
+                self.last_status = time.time()
+                self.status_time = now
+
+    def audio(self, pcm: bytes, gap: bool = False):
+        with self.lock:
+            self.gaps += int(gap)
+            self.audio_time = time.monotonic()
+            self.last_audio = time.time()
+            safe = self.segment.audio(pcm, gap, self.audio_time, self.last_audio)
+            self.live.append(safe)
+
+    def snapshot(self):
+        with self.lock:
+            now = time.monotonic()
+            online = self.online and now - self.audio_time < 3
+            state = self.segment.state if online else "offline"
+            if online and state != "encrypted" and now - self.status_time > 1.5:
+                state = "stale"
+            channel = Channel() if state in ("offline", "stale", "encrypted") else self.segment.channel
+            recording = self.recording if self.writer.is_alive() else "error"
+            if recording == "ready" and state in ("receiving", "stale"):
+                recording = "recording"
+            return dict(
+                levels=self.live.levels(), mode=self.config.mode, online=online, failed=self.failed, state=state,
+                recording=recording, channel=asdict(channel), uptime=int(now - self.since),
+                last_audio=self.last_audio, last_status=self.last_status, reconnects=self.reconnects,
+                gaps=self.gaps, invalid=self.invalid, dropped=self.dropped, saved=self.saved,
+            )

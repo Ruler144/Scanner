@@ -1,0 +1,52 @@
+name: sds-private
+services:
+  radio:
+    build: .
+    image: sds-private:1-local
+    pull_policy: never
+    user: "18765:18765"
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 80
+    restart: "no"
+    stop_grace_period: 35s
+    logging:
+      driver: local
+      options:
+        max-size: "2m"
+        max-file: "3"
+    volumes:
+      - type: bind
+        source: ${RADIO_DATA_DIR:?Choose a new dedicated data directory}
+        target: /data
+        bind:
+          create_host_path: false
+    environment:
+      RADIO_CONTAINER: "1"
+      RADIO_ORIGIN: ${RADIO_ORIGIN:?Set trusted HTTPS origin}
+      RADIO_MODE: hardware
+      RADIO_BUDGET_MIB: ${RADIO_BUDGET_MIB:-2048}
+      RADIO_RESERVE_MIB: ${RADIO_RESERVE_MIB:-1024}
+      RETENTION_DAYS: ${RETENTION_DAYS:-30}
+      PRE_ROLL_MS: ${PRE_ROLL_MS:-240}
+      END_DELAY_MS: ${END_DELAY_MS:-650}
+      RADIO_FIREWALL_CONFIRMED: ${RADIO_FIREWALL_CONFIRMED:-no}
+      SCANNER_IP: ${SCANNER_IP:?One local scanner IPv4 address}
+      NAS_LAN_IP: ${NAS_LAN_IP:?One NAS LAN IPv4 address}
+      RTP_PORT: ${RTP_PORT:-41000}
+    ports:
+      - "127.0.0.1:${RADIO_PORT:-18765}:8080/tcp"
+      - "${NAS_LAN_IP:?}:${RTP_PORT:-41000}:${RTP_PORT:-41000}/udp"
+    dns: ["127.0.0.1"]
+    networks: [hardware]
+networks:
+  hardware:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-sds-radio

@@ -1,0 +1,71 @@
+.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+test_48_hour_history_groups_voice_hops_and_distinguishes_conventional (tests.test_archive.ArchiveTests.test_48_hour_history_groups_voice_hops_and_distinguishes_conventional) ... ok
+test_abrupt_exit_recovers_whole_samples_and_never_serves_header_only (tests.test_archive.ArchiveTests.test_abrupt_exit_recovers_whole_samples_and_never_serves_header_only) ... ok
+test_budget_and_disk_reserve (tests.test_archive.ArchiveTests.test_budget_and_disk_reserve) ... ok
+test_exact_filters_and_pagination (tests.test_archive.ArchiveTests.test_exact_filters_and_pagination) ... ok
+test_no_overwrite_or_link_following (tests.test_archive.ArchiveTests.test_no_overwrite_or_link_following) ... ok
+test_one_writer_and_source_per_archive (tests.test_archive.ArchiveTests.test_one_writer_and_source_per_archive) ... ok
+test_parallel_access (tests.test_archive.ArchiveTests.test_parallel_access) ... ok
+test_retention_preview_excludes_bookmarks_and_exact_cutoff (tests.test_archive.ArchiveTests.test_retention_preview_excludes_bookmarks_and_exact_cutoff) ... ok
+test_roundtrip_permissions_and_restart (tests.test_archive.ArchiveTests.test_roundtrip_permissions_and_restart) ... ok
+test_symbolic_link_and_private_directory_checks (tests.test_archive.ArchiveTests.test_symbolic_link_and_private_directory_checks) ... ok
+test_untrusted_labels_and_ids (tests.test_archive.ArchiveTests.test_untrusted_labels_and_ids) ... ok
+test_utc_ranges_across_chicago_clock_changes (tests.test_archive.ArchiveTests.test_utc_ranges_across_chicago_clock_changes) ... ok
+test_audit_hook (tests.test_egress.OutboundTests.test_audit_hook) ... ok
+test_container_filter (tests.test_egress.OutboundTests.test_container_filter) ... ok
+test_hardware_allowlist_without_sending (tests.test_egress.OutboundTests.test_hardware_allowlist_without_sending) ... ok
+test_partial_responses_and_cseq (tests.test_hardware.ControlTests.test_partial_responses_and_cseq) ... ok
+test_reject_control_redirects_and_wrong_audio (tests.test_hardware.ControlTests.test_reject_control_redirects_and_wrong_audio) ... ok
+test_reject_wrong_transport (tests.test_hardware.ControlTests.test_reject_wrong_transport) ... ok
+test_retries_are_bounded (tests.test_hardware.ControlTests.test_retries_are_bounded) ... ok
+test_target_and_port_policy (tests.test_hardware.ControlTests.test_target_and_port_policy) ... ok
+test_xml_framing_and_order (tests.test_hardware.ControlTests.test_xml_framing_and_order) ... ok
+test_xml_size_and_time_limits (tests.test_hardware.ControlTests.test_xml_size_and_time_limits) ... ok
+test_negotiate_keepalive_source_filter_loss_recovery_and_stop (tests.test_hardware.LocalWireTest.test_negotiate_keepalive_source_filter_loss_recovery_and_stop) ... ok
+test_status_source_and_timeout (tests.test_hardware.LocalWireTest.test_status_source_and_timeout) ... ok
+test_loss_and_gap_insertion_cap (tests.test_hardware.RTPTests.test_loss_and_gap_insertion_cap) ... ok
+test_payload_extension_padding_and_pcmu (tests.test_hardware.RTPTests.test_payload_extension_padding_and_pcmu) ... ok
+test_reorder_duplicates_wrap_and_noise (tests.test_hardware.RTPTests.test_reorder_duplicates_wrap_and_noise) ... ok
+test_bounded_queue_and_slow_listener_while_writer_stalls (tests.test_integration.IntegrationTests.test_bounded_queue_and_slow_listener_while_writer_stalls) ... ok
+test_history_links_and_search_across_chicago_clock_change (tests.test_integration.IntegrationTests.test_history_links_and_search_across_chicago_clock_change) ... ok
+test_quota_rejection_keeps_live_and_allows_next_fitting_call (tests.test_integration.IntegrationTests.test_quota_rejection_keeps_live_and_allows_next_fitting_call) ... ok
+test_real_demo_shutdown_flushes_and_restart_does_not_reseed (tests.test_integration.IntegrationTests.test_real_demo_shutdown_flushes_and_restart_does_not_reseed) ... Startup scheduling diagnostic took 0.137 seconds
+ok
+test_stale_status_disconnect_and_recovery (tests.test_integration.IntegrationTests.test_stale_status_disconnect_and_recovery) ... ok
+test_two_independent_listeners_then_zero_then_replay (tests.test_integration.IntegrationTests.test_two_independent_listeners_then_zero_then_replay) ... ok
+test_owner_file_must_be_private_regular_file (tests.test_security.SetupTests.test_owner_file_must_be_private_regular_file) ... ok
+test_setup_is_exclusive (tests.test_security.SetupTests.test_setup_is_exclusive) ... ok
+test_trial_is_only_possible_for_loopback_simulation (tests.test_security.SetupTests.test_trial_is_only_possible_for_loopback_simulation) ... ok
+test_anonymous_and_forged_sessions (tests.test_security.WebSecurityTests.test_anonymous_and_forged_sessions) ... ok
+test_cookie_and_logout_replay (tests.test_security.WebSecurityTests.test_cookie_and_logout_replay) ... ok
+test_expiry_is_enforced_server_side (tests.test_security.WebSecurityTests.test_expiry_is_enforced_server_side) ... ok
+test_host_origin_and_proxy_trust (tests.test_security.WebSecurityTests.test_host_origin_and_proxy_trust) ... ok
+test_invalid_json_and_size_limits (tests.test_security.WebSecurityTests.test_invalid_json_and_size_limits) ... ok
+test_labels_are_data_only (tests.test_security.WebSecurityTests.test_labels_are_data_only) ... ok
+test_login_csrf_and_cors (tests.test_security.WebSecurityTests.test_login_csrf_and_cors) ... ok
+test_login_limits_and_no_password_reflection (tests.test_security.WebSecurityTests.test_login_limits_and_no_password_reflection) ... ok
+test_malformed_and_conflicting_credentials (tests.test_security.WebSecurityTests.test_malformed_and_conflicting_credentials) ... ok
+test_no_filesystem_paths_or_private_schema (tests.test_security.WebSecurityTests.test_no_filesystem_paths_or_private_schema) ... ok
+test_resource_permissions_and_csrf_binding (tests.test_security.WebSecurityTests.test_resource_permissions_and_csrf_binding) ... ok
+test_security_headers (tests.test_security.WebSecurityTests.test_security_headers) ... ok
+test_blank_scan_screen_does_not_transfer_known_pre_roll (tests.test_segment.SegmentTests.test_blank_scan_screen_does_not_transfer_known_pre_roll) ... ok
+test_demo_cycle_decodes_through_rollovers_and_stale_transition (tests.test_segment.SegmentTests.test_demo_cycle_decodes_through_rollovers_and_stale_transition) ... ok
+test_encryption_blocks_live_archive_and_pre_roll_even_if_status_lost (tests.test_segment.SegmentTests.test_encryption_blocks_live_archive_and_pre_roll_even_if_status_lost) ... ok
+test_four_transmissions_end_to_end (tests.test_segment.SegmentTests.test_four_transmissions_end_to_end) ... ok
+test_frequency_handoff_and_lost_unit_do_not_split (tests.test_segment.SegmentTests.test_frequency_handoff_and_lost_unit_do_not_split) ... ok
+test_long_reception_bounded (tests.test_segment.SegmentTests.test_long_reception_bounded) ... ok
+test_missing_talkgroup_and_system_changes (tests.test_segment.SegmentTests.test_missing_talkgroup_and_system_changes) ... ok
+test_pre_roll_timing_tail_and_gap (tests.test_segment.SegmentTests.test_pre_roll_timing_tail_and_gap) ... ok
+test_status_gaps_do_not_inherit_metadata (tests.test_segment.SegmentTests.test_status_gaps_do_not_inherit_metadata) ... ok
+test_convert_mhz_without_float_roundoff (tests.test_segment.StatusTests.test_convert_mhz_without_float_roundoff) ... ok
+test_documented_conventional_and_trunk_reports (tests.test_segment.StatusTests.test_documented_conventional_and_trunk_reports) ... ok
+test_p25_fields_and_explicit_ids (tests.test_segment.StatusTests.test_p25_fields_and_explicit_ids) ... ok
+test_reject_bad_snapshots (tests.test_segment.StatusTests.test_reject_bad_snapshots) ... ok
+test_unknown_mute_is_not_trusted_as_active (tests.test_segment.StatusTests.test_unknown_mute_is_not_trusted_as_active) ... ok
+test_untrusted_text_is_data_and_visual_controls_are_removed (tests.test_segment.StatusTests.test_untrusted_text_is_data_and_visual_controls_are_removed) ... ok
+
+----------------------------------------------------------------------
+Ran 63 tests in 8.045s
+
+OK

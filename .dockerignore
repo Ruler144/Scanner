@@ -1,0 +1,7 @@
+**
+!requirements.lock
+!radio/*.py
+!radio/static/*.css
+!radio/static/*.js
+!radio/static/*.svg
+!radio/static/*.html
