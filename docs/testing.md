@@ -1,45 +1,63 @@
 # Offline validation report
 
-**63 automated tests passed, zero failures or skips** on Linux x86-64 CPython 3.12.14. The recorded run took 8.045 seconds. [Individual results](test-output.txt) include an HTTPX deprecation warning from Starlette TestClient and an asyncio startup timing diagnostic during synchronous demo seeding. Paths and the transient task description have been shortened. Neither warning failed a check.
+**166 automated tests passed with zero failures or skips** in 27.962 seconds on CPython 3.12.14, Linux x86-64. This number describes the model-free unit and integration suite. The separate strict Docker resource check **failed**. Actual model inference was **skipped**. Hardware, UGOS, iPhone Safari and tailnet checks remain open.
 
-After [installation](../README.md), run the suite from the project directory.
+[Individual results](test-output.txt) · [Review and regression evidence](revision.md) · [Browser output](browser-results.txt) · [Container results](container-tests.md) · [Owner checklist](hardware-checklist.md)
+
+## Repeat locally
+
+Start with the [offline installer](../README.md). From the extracted Relay directory run the following commands.
 
 ```sh
+.venv/bin/python -m pip --no-cache-dir --disable-pip-version-check check
 .venv/bin/python -m unittest discover -v
+.venv/bin/python -m tools.check_pipeline
 ```
 
-The fixtures use temporary directories, generated audio, in-process ASGI requests and loopback-only socket peers. The hardware allowlist test dispatches Python audit events for fictional addresses without connecting. No physical SDS200 or NAS is required.
+The baseline at ed4d76efcd2615cdf388e115075c01e892d5f422 passed 63 tests in a fresh, hash-locked 3.12 environment in 8.064 seconds. The supplied diagnostic was run unchanged before and after implementation with `PYTHONPATH="$PWD" .venv/bin/python -B /path/to/relay_review_checks.py`. It is an external review attachment. The new repository tests contain assertions for its failure cases. The original modules remain. [Segmentation notes](segmentation.md) explain raising old speech markers above the new noise floor, preserving quiet pre-roll tests and strengthening the exclusion release test.
 
-| Module | Passed | Evidence |
+Only temporary archives, synthetic PCM, fabricated protocol traffic, in-process requests and local peers were used. No receiver, media service or NAS was contacted. Docker Compose rendering uses synthetic values and can skip if Compose is absent. The Linux filter check needs libseccomp. Both ran here. Starlette TestClient warns about HTTPX compatibility, audioop is deprecated and the synchronous demo seed triggered an asyncio timing diagnostic. Host paths and transient task details were shortened in the saved output.
+
+| Tests | Passed | What they check |
 |---|---:|---|
-| test_segment | 15 | Two P25 groups on a shared frequency and two conventional frequencies in one system yield four distinct, correctly labeled nonempty WAVs. Includes brief reply, mute pause, identity, missing unit and talkgroup, stale data, XML limits, encryption indications, packet loss and clip cap. |
-| test_hardware | 12 | Simulated scanner peer checks RTSP request order, track, single-port negotiation, keepalive, teardown and retry. Checks footer ordering, timeouts, malformed data, wrong sources, RTP timestamp and sequence wrap, reordering, duplicates and G.711 values. |
-| test_archive | 12 | PCM round trip, private permissions, exact filtering, history, restart, subprocess interruption, symlinks, concurrency, disk limits, retention boundary and bookmark exclusion. |
-| test_integration | 6 | Two clients share a receiver. Capture continues after both close. Tests stalled disk, slow listener, bounded queues, quota with live playback, stale/offline/recovery, ranges, Chicago DST, restart and revocation. |
-| test_security | 15 | Setup required, private hash, no overwrite, hostile labels, no anonymous access, wrong passwords, throttling, expiry, logout, CSRF, Host, origin, HTTPS proxy header, input bounds and private downloads. |
-| test_egress | 3 | Audited socket denial, hardware IP and port allowlist, Linux process filter rejecting new TCP and addressed UDP while established replies work. The last test skips on hosts without Linux libseccomp. |
+| test_segment, test_poll_timing | 31 | Independent clocks, markers, labels, switches, clear-only exclusions, noise, reconnects, duration and uncertainty |
+| test_hardware | 12 | Loopback RTSP, status assembly, source validation, retry, keepalive, teardown, RTP wrap and gaps |
+| test_state, test_integration | 9 | Two listeners, recording without tabs, stalled writes, capacity, recovery, playback ranges, shutdown and restart |
+| test_archive, test_browse | 18 | Interrupted files, exact ID membership, tied timestamps, filters, protected cursors, calendar boundaries, bookmarks and preview |
+| test_security, test_feature_access, test_egress | 29 | Sessions, throttling, expiry, logout, CSRF, CSP, host, HTTPS, exclusions, unsafe input, private reads and writes, socket controls |
+| test_deployment | 10 | Roots, aliases, mode isolation, migration, startup gates, reviewed ports and four rendered configurations |
+| test_jobs, test_worker | 36 | File and result checks, cancellation, recovery, stale and forged replies, quotas, model integrity, resampling, edits and removal |
+| test_daily | 21 | 23/24/25-hour days, midnight crossing, full-day scans, scheduling, outages, rollback, suppression, stale batches and concurrent recording |
 
-A separate development archive contained **3,178 ready synthetic WAVs** across interrupted runs and a workspace restart. A read-back checked all WAV frame payload lengths against indexed sizes and confirmed 8 kHz rates. SQLite `PRAGMA quick_check` returned ok. This sample includes early code and seeded calls. Its timestamps span about 11 hours with a gap. It does not establish continuous service, absence of missed calls, or a 72-hour pass.
+The large-day test writes 1,237 synthetic WAVs spanning 601 talkgroups. It checks balanced categories and all 1,150 usable source IDs across 23 pages using a deliberately exhaustive simulated selector. The actual native selector can return at most one position per batch. The exhaustive fixture measures coverage and source validation, not model behavior.
+
+## Pipeline and model evidence
+
+`tools.check_pipeline` runs real private staging, queue, worker code, temporary resampling, import and daily selection. It substitutes scripted responses at the two native engine calls, using synthetic file-integrity fixtures. One accelerated development run processed 60 seconds of input in 0.514 seconds of speech handoff-loop time. Peak RSS for the combined Python process was 22,756 KiB. With the worker held, the backlog rose from 60 to 70 while 10 additional short clips finalized with zero drops or write errors. Cancelling those 10 left 60, which drained to zero. Eight batches yielded eight linked safe quotations. No model ran. Times exclude inference, normal polling delays and much of the capture path. They do not predict NAS performance.
+
+With FFmpeg and Flite installed separately, run `.venv/bin/python -m worker.smoke`. Eight generated spoken, silent, noise and interference fixtures passed the PCMU and sample-alignment checks. These include similar numbers, a short acknowledgment, clipping, overlapping voices and an instruction to the model. The native components built, and the isolated worker reported an empty verified-model list. Official weight metadata access returned HTTP 403. The smoke tool skipped tiny.en, base.en and Qwen. The [model guide](models.md) describes how to record actual word and number comparisons, inspect selections and measure resource use later. No actual transcript, model license at a resolved weight revision, real inference timing or selection accuracy was verified.
 
 ## Browser exercise
 
-[Desktop 1440 × 945](screenshots/desktop.png) · [Mobile 390 × 844](screenshots/mobile.png) · [Phone replay](screenshots/replay.png)
+Use the optional Linux QA tools outside the app environment, with Chromium at `/usr/bin/chromium`, Playwright on the system Python, OpenSSL for a temporary certificate and the project environment at `.venv`.
 
-The optional [browser script](../tools/check_browser.py) uses separately provided testing tools. Run `python3 tools/check_browser.py` on the test workstation with Playwright available to that interpreter and Chromium at `/usr/bin/chromium`. It starts a fresh temporary loopback demo using the project venv, checks the UI, replaces these three screenshots and stops the test server. External page requests are rejected by the harness. No browser downloads occur.
+```sh
+python3 tools/check_browser.py
+python3 tools/check_browse.py
+python3 tools/check_features.py
+```
 
-- Passed in headless Debian Chromium 156.0.8078.79. Live Web Audio time advanced, WAV playback progressed, seek and replay worked, and Return to Live stopped archive audio. No external page requests or unhandled page errors were observed. No claim about audible quality or iOS background playback.
-- Passed bookmark-only view, authenticated RIFF download, talkgroup search, clear filters, History drill-down, Administration, sign-out, mobile player placement and horizontal overflow checks at 320, 390, 768, 1024 and 1440 pixels. Inspected the 390 and 1440 captures. Fixed an overlapping phone footer and a reset-button name that shadowed the form reset method. The first harness tried string evaluation that CSP correctly refused. Changed the test and retained the strict policy.
-- Operator-supplied QA tools, outside the app and lockfiles, were [Chromium](https://www.chromium.org/) (BSD-style with third-party notices), [Playwright 1.62.0](https://pypi.org/project/playwright/1.62.0/) (Apache-2.0 browser automation), [pyee 13.0.1](https://pypi.org/project/pyee/13.0.1/) (MIT events), [greenlet 3.5.5](https://pypi.org/project/greenlet/3.5.5/) (MIT and PSF-2.0 scheduling) and [typing-extensions 4.16.0](https://pypi.org/project/typing-extensions/4.16.0/) (PSF-2.0 types). These existing workstation installations were not authenticated by release hashes. They are unnecessary for the 63-test suite.
+All three scripts passed. They launch temporary loopback servers and reject third-party page requests. They observed no page errors. The feature harness uses local TLS, simulated proxy headers, private ephemeral credentials, fabricated worker results and accelerated scheduler checks in a disposable database. No production proxy or certificate is involved.
 
-## Container exercise
+- [Desktop](screenshots/desktop.png), [phone](screenshots/mobile.png) and [phone replay](screenshots/replay.png) show the real tone simulator. Playback advanced, seek, replay, bookmarks and authenticated WAV downloads worked, Return to Live stopped archive audio, and the player reserved its own space. Width checks included 320, 390, 768, 1024 and 1440 pixels.
+- The original browser got stuck at 50 with 50 arrivals. The revised browser reached every original ID exactly once at both 390 and 1440 pixels, including 117 arrivals and equal starts. It kept playback, scroll and filters. The delayed-response check ignored obsolete filters. A browser set to Tokyo distinguished both Chicago fall-back hours.
+- The feature script exercised owner opt-in, pause, resume, cancel, retry, corrected phrase search with TG and bookmark filters, an untrusted markup string, scope membership, backfill and removal. Both transcript and Daily playback sought to 3.25 seconds. The browser was checked for keyboard focus, touch targets and overflow. Reduced-motion styling is included.
+- Reviewed [Daily overview](screenshots/daily-overview-390.png), [completed day](screenshots/daily-complete-1440.png), [partial coverage](screenshots/daily-partial-390.png), [transcript](screenshots/transcript-complete-390.png), and the [disabled, pending and failed states at both widths](screenshots/). All transcript words shown are fabricated. A visible model name and SHA prefix in a screenshot are fixture values.
 
-- Built the pinned amd64 image with BuildKit and a temporary trusted build CA secret. Both local and image pip consistency checks passed. The runtime smoke test with network disabled refused a missing owner and produced simulated WAVs with a temporary owner. A separate simulated Compose run used an ephemeral random owner hash, a dedicated test path, a different project name and unused host port 18767. No real credential was used.
-- Rootless Docker 29.9.2 and Compose v2.40.3 initially showed a requested loopback binding but no effective publication on an internal bridge. Curl could not connect. Switched to a dedicated ordinary bridge with a mandatory additional seccomp filter in the container server. The final run published **only 127.0.0.1:18767 → 8080/tcp**. The public shell and JavaScript returned 200 with synthetic trusted proxy headers. Anonymous live access returned 401. This tests loopback behavior without a real TLS proxy.
-- Inspected UID/GID 18765, mode 0700 data bind, writable data, read-only root, nonprivileged mode, all capabilities dropped, effective capabilities zero, no-new-privileges enabled, configured tmpfs, 384 MiB, one CPU, 80 PIDs and bounded local logs. These are observed settings. Scheduling under load was not benchmarked. The server process showed an additional syscall filter. A test process loading that same demo filter received EPERM connecting to a running local service. Removed the test service and bridge. The hardware Compose file was rendered with synthetic IPs only.
-- No public service, production Tailscale session, production firewall or external canary was used. Neither container metadata nor a blocked local connection proves LAN isolation. Follow [the independent network tests](deployment.md) before use.
+The operator QA environment provided Chromium 156.0.8078.79 (BSD-style and third-party notices), Playwright 1.62.0 (Apache-2.0), pyee 13.0.1 (MIT), greenlet 3.5.5 (MIT and PSF-2.0), typing-extensions 4.16.0 (PSF-2.0) and OpenSSL. These preinstalled tools are outside the hashed recorder locks. See the [dependency inventory](dependencies.md) for runtime and build provenance.
 
-## Remaining checks
+## Separate container checks and open gates
 
-The uploaded Uniden PDFs supplied the protocol facts used here. Direct requests for the online RFC, Tailscale and OWASP pages were blocked by the workspace proxy (HTTP 403). Cross-references are provided for later checking. See [protocol assumptions](protocol.md) and [security review](security.md). The printed specs do not guarantee clear traffic detection or trunked unit reporting.
+The [container report](container-tests.md) records static and runtime checks separately. Base and worker builds succeeded. No-model worker isolation, owner separation, simulated recording with the worker stopped, pip consistency, stopped migration and rollback passed. Only inert commands ran in the hardware configurations. The rootless host ignored the requested per-container CPU, memory and PID limits. A strict check correctly exited 1. Do not start hardware or inference on that host. Never infer effective isolation from Compose or Docker inspect alone.
 
-Still untested are SDS200 firmware, actual network paths, NAS permissions and durability, host and Docker firewall enforcement, owner-only Serve and Friends denial, physical phone and desktop browser behavior, front-panel matching, audible clipping and the 72-hour Jellyfin coexistence trial. Use the [hardware checklist](hardware-checklist.md). No claim of guaranteed security or deployment readiness follows from this offline report.
+The uploaded Uniden publications were available locally. Several online documentation and advisory pages returned HTTP 403. See [protocol](protocol.md), [security](security.md) and [dependency evidence](dependencies.md). Recheck publishing, Docker firewall rules, Tailscale grants, firmware, signal timing, physical listening quality, iPhone sleep and cellular behavior and the 72-hour trial with Jellyfin before unattended use.

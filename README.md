@@ -4,7 +4,7 @@ Relay is a single-owner browser console and background recorder. **Start with th
 
 ![Desktop monitor displaying fabricated traffic](docs/screenshots/desktop.png)
 
-[390 px phone monitor](docs/screenshots/mobile.png) · [Phone replay](docs/screenshots/replay.png) · [Test report](docs/testing.md)
+[390 px phone monitor](docs/screenshots/mobile.png) · [Phone replay](docs/screenshots/replay.png) · [Daily on a phone](docs/screenshots/daily-overview-390.png) · [Test report](docs/testing.md) · [Changes and open checks](docs/revision.md)
 
 ## Try it on a computer
 
@@ -17,7 +17,7 @@ The offline ZIP includes the source and all 23 locked Python wheels for **64-bit
    sh install-offline.sh
    ```
 
-   A source-only checkout omits the wheels. To prepare it on a matching, connected computer, first run `python3.12 -m pip download -r dev.lock -d wheels`. Then transfer the complete folder to the intended demo machine. See [dependencies](docs/dependencies.md) for other targets.
+   The offline installer needs no network. A source-only checkout omits the wheels. To prepare it on a matching, connected computer, first run `python3.12 -m pip download --require-hashes --only-binary=:all: -r dev.lock -d wheels`. Then transfer the complete folder to the intended demo machine. See [dependencies](docs/dependencies.md) for other targets.
 3. Start the demo with one command, also used for every subsequent launch.
 
    ```sh
@@ -37,12 +37,40 @@ The offline ZIP includes the source and all 23 locked Python wheels for **64-bit
 - Select the bookmark icon and use **Bookmarked**. The three dots show labels, quality flags, precise duration and a WAV download. Protect downloaded copies separately. The warning icon means the clip has quality flags.
 - **Administration** shows packet times, losses, storage and the read-only retention preview. Each mode defaults to a 2 GiB recording budget, 1 GiB free-space reserve, 30-day preview, 240 ms pre-roll and 650 ms end delay. No automatic deletion. A clip that will not fit is skipped with a warning. Live listening can continue. Local trial files stay under `.radio-demo/demo/archive/` in the launch directory. To start fresh, stop the service and move the entire trial folder to a private backup location.
 
+- Leave a list open while calls arrive. **Show new calls** displays the count separately. **Load earlier calls** continues into the original list. **Uncertain only** finds unlabeled or incompletely identified clips. Capture, saving, connection, fresh status and playback are separate indicators.
+- Open **Daily** for the Chicago date. Activity counts, recording links, bookmarks and coverage gaps work with all AI disabled. A gap in monitoring is different from observed silence. This single receiver can miss simultaneous calls.
+- The 2 GiB budget allows at most 37.3 hours of continuous PCM before overhead. Allow 3.86 GiB for 72 hours of continuous PCM alone. The 30-day preview does not promise 30 days of capacity.
+
+## Optional private transcription and Daily selections
+
+**Off by default.** The loopback trial deliberately stays recorder-only. A protected demo can opt in to local processing. The ZIP includes the original worker source and build pins. It excludes weights and built engines. The development network denied the official model metadata requests. Actual recognition, number accuracy, selection quality and resource needs remain unverified. Browser examples of transcripts and summaries use scripted responses. The musical demo cannot establish speech recognition accuracy.
+
+1. Review the [security findings](docs/security.md) and [container results](docs/container-tests.md). On the development Docker host, CPU, memory and PID limits were ignored. The launcher blocks hardware and optional processing with a disabled cgroup driver. Confirm real kernel enforcement, disk quotas and available RAM first.
+2. Follow [protected demo setup and isolation](docs/deployment.md) on a suitable development host. Use distinct private roots, separate owner setup and a trusted HTTPS origin. Leave both hardware confirmations at `no`. Stop the base demo with `python3 tools/deploy.py demo down` before changing mounts.
+3. Prepare the separate mode-specific job directories, model directory and `.env.demo.ai` as described in [the worker guide](docs/models.md). Verify every model's license, exact revision, size and SHA-256 before accepting it. There are no startup downloads. For an explicit preparation on a connected development machine, use `python3.12 -m worker.prepare "$HOME/relay-models-v1" tiny.en`. Add `base.en qwen` to that command for both speech candidates and the optional summary selector. Run the separate spoken smoke test before use.
+4. After the prerequisites, use the demo overlay.
+
+   ```sh
+   python3 tools/deploy.py demo --ai check
+   python3 tools/deploy.py demo --ai build
+   python3 tools/deploy.py demo --ai up
+   python3 tools/deploy.py demo --ai ps
+   ```
+
+5. In **Administration**, check readiness, choose **On demand**, save, then open a recording's details and press **Transcribe**. Search by phrase in Filters. Check the audio before making a correction. Enable summaries separately. Daily shows only selected short source excerpts with playback links. See [how coverage works](docs/daily.md) and [queue and removal behavior](docs/jobs.md).
+6. To return to recorder-only operation, remove any derived data you no longer want, pause outstanding work and turn off summaries and transcription. Then use the following commands. Keep your existing private data root. The original audio and bookmarks stay in place. Stopping the worker alone leaves derived files on disk.
+
+   ```sh
+   python3 tools/deploy.py demo --ai down
+   python3 tools/deploy.py demo up
+   ```
+
 ## Before using any real equipment
 
-**Do not enable hardware based on the demo alone.** This release never reprograms a scanner. Only already authorized, unencrypted traffic may be recorded. The Uniden status specification does not guarantee a reliable encryption indicator or trunked unit ID. Unknown-status audio is preserved with an uncertain label. Recognized encrypted frames are suppressed. Stop if clear-only operation cannot be assured.
+**Do not enable hardware based on the demo alone.** This release never reprograms a scanner. Only already authorized, unencrypted traffic may be recorded. The Uniden status specification does not guarantee a reliable encryption indicator or trunked unit ID. Only after the operator has verified clear-only programming can permitted audio with uncertain identity be preserved. Missing status cannot establish encryption state. Recognized encrypted frames are suppressed. Stop if clear-only operation cannot be assured.
 
 - [Architecture and data flow](docs/architecture.md) · [Protocol references and unresolved assumptions](docs/protocol.md) · [Segmentation](docs/segmentation.md) · [Storage and recovery](docs/storage.md)
 - [Security review](docs/security.md) · [Dependency inventory, hashes, builds and updates](docs/dependencies.md) · [Base image packages](docs/base-packages.md)
 - [Beginner UGOS deployment, Tailscale, isolation checks, backups and rollback](docs/deployment.md) · [Separate hardware checklist and 72-hour log](docs/hardware-checklist.md)
 
-The deployment files require a dedicated account, explicit interactive owner setup and a trusted HTTPS proxy. Never run the container service as a substitute for the local trial. No production credentials, actual recordings, network settings from the owner or cloud service keys are included.
+The legacy mixed root and single `.env` have been replaced. Use the [stopped backup and migration procedure](docs/deployment.md) before trying an existing archive. The deployment files require a dedicated account, explicit interactive owner setup and a trusted HTTPS proxy. Never run the container service as a substitute for the local trial. No production credentials, actual recordings, network settings from the owner or cloud service keys are included.

@@ -4,11 +4,13 @@ These are **future operator steps**. No access policy or firewall here has been 
 
 ## 1. Check the host and reserve resources
 
-Use a private administrator terminal on the NAS. In App Center, verify that UGOS Pro's Docker app is installed. This guide uses the Compose v2 command in a terminal so the password prompt is interactive. Use only the Compose service for deployment. Only Compose should set `RADIO_CONTAINER=1`. Never run `python -m radio serve` directly on a NAS host with this flag. Its web server binds all interfaces inside the container and depends on the loopback-only port mapping. A command beginning with `docker` can effectively control the NAS. Use an existing authorized admin account, avoid granting Docker access to the app user, and review the files before building.
+Use a private administrator terminal on the NAS. In App Center, verify that UGOS Pro's Docker app is installed. Use Compose v2 and host Python 3.10 or newer in a terminal so setup can prompt for the owner passphrase. The deployment helper uses the standard library and the local Unix Docker socket. Run in the reviewed project folder with a trusted administrator account. On a host without Python, arrange a supported installation first. Never bypass root checks. Use only the Compose service for deployment. Only Compose should set `RADIO_CONTAINER=1`. Never run `python -m radio serve` directly on a NAS host with this flag. Its web server binds all interfaces inside the container and depends on the loopback-only port mapping. A command beginning with `docker` can effectively control the NAS. Use an existing authorized admin account, avoid granting Docker access to the app user, and review the files before building.
 
 ```sh
+python3 --version
 docker context show
 docker version --format '{{.Server.Version}}'
+docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}'
 docker compose version
 docker compose ls
 docker image ls sds-private
@@ -21,9 +23,10 @@ getent group 18765
 ```
 
 - Confirm Docker points at this NAS. Use a supported, patched Engine **28 or newer**. Earlier versions could expose localhost-published ports to peers on the same layer-2 network. Upgrade with the NAS vendor before proceeding on an older engine. Run the LAN denial test even on newer engines.
+- Check the cgroup driver. Our [isolated development engine](container-tests.md) reported `none` and accepted requested limits while exposing only the parent environment’s limits. This blocks hardware and optional worker startup through the launcher. Recorder-only demo remains available. A driver such as systemd or cgroupfs still needs independent enforcement checks below. Use a host with working limits before running a model or any hardware trial.
 - Check the project name `sds-private`, bridges `br-sds-radio` and `br-sds-demo`, image tag `sds-private:1-local`, TCP port 18765, UDP port 41000, and Tailscale HTTPS port 8443 are unused. Also check UGOS and Tailscale service settings, since listeners can be implemented without a socket visible in `ss`. Leave existing ports, mounts and networks untouched. A collision with the project or image name is a stop condition. Port numbers can be changed consistently in the examples.
 - Reserve numeric UID and GID 18765 exclusively for this recorder. No output from both `getent` checks normally indicates unallocated IDs. Also check UGOS users, groups, directory services and existing container owners. If tools are missing or an ID belongs to someone else, resolve the reservation first. The fixed container account needs no login or media access.
-- Choose a new **local** volume directory outside media, web, indexer and SMB shares. Use encrypted storage with restricted snapshots and backups. Do not point SQLite at NFS or SMB. Verify free space and quotas on that volume. Allow roughly 55 MiB per hour of continuous 8 kHz mono PCM plus filesystem, index and backup overhead. A 72-hour trial can exceed 4 GiB with overhead.
+- Choose a new **local** volume directory outside media, web, indexer and SMB shares. Use encrypted storage with restricted snapshots and backups. Do not point SQLite at NFS or SMB. Verify free space and quotas on that volume. Allow roughly 55 MiB per hour of continuous 8 kHz mono PCM plus filesystem, index and backup overhead. The default 2 GiB holds at most 37.3 hours of PCM before overhead. Seventy-two continuous hours require 3.86 GiB of PCM alone. Budget for the database, WAV headers, snapshots and any AI storage on top. The 30-day preview guarantees no retention period.
 
 ## 2. Prepare one private project
 
@@ -32,16 +35,21 @@ Copy the reviewed source into a new private project folder, for example `/volume
 ```sh
 cd /volume1/private/sds-project
 umask 077
-sudo mkdir -m 700 /volume1/private/sds-data &&
-  sudo chown 18765:18765 /volume1/private/sds-data
-sudo ls -ldn /volume1/private/sds-data
+sudo mkdir -m 700 /volume1/private/relay-demo &&
+  sudo chown 18765:18765 /volume1/private/relay-demo
+sudo mkdir -m 700 /volume1/private/relay-production &&
+  sudo chown 18765:18765 /volume1/private/relay-production
+sudo ls -ldn /volume1/private/relay-demo /volume1/private/relay-production
 df -h /volume1/private
-test ! -e .env && cp .env.example .env
+test ! -e .env.demo && cp .env.demo.example .env.demo
+test ! -e .env.hardware && cp .env.hardware.example .env.hardware
 ```
 
-Expect owner and group 18765 with mode 700. On a remapped or rootless engine, have the administrator determine the mapped host IDs first and verify the effective container user can write. Never loosen permissions recursively. Keep other NAS directories out of the mount.
+Expect owner and group 18765 with mode 700. On a remapped or rootless engine, have the administrator determine the mapped host IDs first and verify the effective container user can write. Never loosen permissions recursively. Both directories must exist, starting empty. Only the selected one is mounted. Each has its own owner hash, mode marker, settings, archive and backups. The credential-free local trial is separate from either container and should never be exposed through a proxy. **An old combined data directory cannot be used directly.** See [copying a legacy archive](#copying-a-legacy-archive).
 
-Open the project's `.env` with a local text editor. Preserve unrelated settings. Set the absolute `RADIO_DATA_DIR`, `RADIO_PORT=18765` and a `RADIO_ORIGIN` such as `https://your-nas.your-tailnet.ts.net:8443`. Use the exact MagicDNS name shown for this NAS, lowercase, with no trailing slash or path. Use a dedicated unused HTTPS port. Leave hardware disabled. Tune the budget and free-space reserve in MiB with plenty of room for Jellyfin and UGOS. The retention window only previews candidates. **No automatic deletion** occurs. Never put the owner password into this file.
+Use a local text editor to set `DEMO_DATA_DIR` in `.env.demo` and `HARDWARE_DATA_DIR` in `.env.hardware`. Keep hardware IPs blank and both confirmations at `no`. For each mode, set `RADIO_PORT=18765` and the exact `RADIO_ORIGIN`, for example `https://your-nas.your-tailnet.ts.net:8443`. Use the lowercase MagicDNS name for this NAS with no trailing slash or path. Tune budget and reserve in MiB with room for UGOS and Jellyfin. Only unbookmarked old clips appear in the retention preview. Automatic deletion is off. Playback can continue during a storage limit. New calls skipped during a limit cannot be recovered.
+
+Always launch with `tools/deploy.py`. It reads both mode configurations, uses separate required paths, checks canonical names and directory permissions, and rejects overlaps and symlinks before launching a container. Use one literal setting per line without quotes, spaces or shell expressions. Do not put passwords or tokens in these files. The app checks private ownership and a mode-specific `.relay-mode` marker before service. Never edit markers to reuse a directory. Protect parent directories against other writers and nested mounts. No preflight can defend against a malicious host administrator. Avoid bind aliases, sharing a parent as a mount, or changing mount paths while Relay is running. Use exactly one base file, selected by the helper. Raw Compose commands below are limited to inspection and explicitly inert diagnostics.
 
 ### Configure the owner boundary first
 
@@ -71,13 +79,13 @@ Save a private copy of your current tailnet policy. In the Tailscale access cont
     {"src": ["owner@example.com"], "dst": ["radio4", "radio6"], "ip": ["tcp:8443"]}
   ],
   "tests": [
-    {"src": "owner@example.com", "accept": ["radio4:8443", "radio6:8443"], "deny": ["radio4:18765"]},
-    {"src": "friend@example.com", "deny": ["radio4:8443", "radio6:8443", "radio4:18765", "radio6:18765"]}
+    {"src": "owner@example.com", "accept": ["radio4:8443", "radio6:8443"]},
+    {"src": "friend@example.com", "accept": ["radio4:8899", "radio4:5055"], "deny": ["radio4:8443", "radio6:8443", "radio4:18765", "radio6:18765"]}
   ]
 }
 ```
 
-The tests assert the effective policy. A `deny` test does **not** create a block. Grants and legacy ACLs are additive. Inspect all rules including default allow-all, wildcards, CIDRs, groups, shared devices, tags, subnet routes and autogroups such as members and self. Check both IP families, NAS LAN addresses, direct service ports and SSH access that could tunnel to localhost. Ensure only the owner's user-authenticated devices have the HTTPS permission. Restrict overlapping rules in consultation with the network owner. Keep existing media grants and add positive tests for the actual Friends media destinations and ports. Validate changes in the editor and verify media access before continuing. If rules cannot be narrowed safely, stop. Recheck whenever device addresses or memberships change.
+The tests assert the effective policy. A `deny` test does **not** create a block. Grants and legacy ACLs are additive. Inspect all rules including default allow-all, wildcards, CIDRs, groups, shared devices, tags, subnet routes and autogroups such as members and self. Check both IP families, NAS LAN addresses, direct service ports and SSH access that could tunnel to localhost. Ensure only the owner's user-authenticated devices have the HTTPS permission. Restrict overlapping rules in consultation with the network owner. Review any owner-wide NAS rule separately. It may permit extra ports, so direct isolation still needs host firewall tests. Preserve Friends access to Jellyfin 8899 and Seerr 5055. Adjust the example positive tests to their actual existing media destinations and repeat over IPv6 where available. Validate changes in the editor and verify media access before continuing. If rules cannot be narrowed safely, stop. Recheck whenever device addresses or memberships change.
 
 ## 3. Build and test the protected simulated service
 
@@ -86,20 +94,22 @@ Use the default Compose file only. Verify the resolved configuration locally. In
 **Before starting any container**, have the administrator apply the [firewall controls below](#have-the-firewall-administrator-enforce-these-rules-before-startup) to `br-sds-demo` with **no** scanner or outbound exceptions, only trusted loopback web requests and replies. The test Engine omitted port publication on an internal-only network. This release therefore uses a dedicated bridge and a libseccomp process filter. A process started separately in that network still needs host firewall controls. Check that UGOS supports the filter and inspect Seccomp and Seccomp_filters in the Python process's /proc status. Never work around a startup failure by switching to privileged mode.
 
 ```sh
-docker compose -f compose.yaml config
-docker compose -f compose.yaml build
-docker compose -f compose.yaml run --rm radio python -m radio setup
-docker compose -f compose.yaml up -d --no-build
-docker compose -f compose.yaml ps
+python3 tools/deploy.py demo check
+python3 tools/deploy.py demo build
+python3 tools/deploy.py demo setup
+# If migrating, copy the stopped demo archive now, before first startup.
+python3 tools/deploy.py demo up
+python3 tools/deploy.py demo ps
 ```
 
-Check each command before continuing. Both Compose files use `pull_policy: never` so the application image must be built locally or loaded from a verified archive. Building requires access to the pinned base image and declared package sources. The running recorder needs neither. At setup, enter a long unique passphrase from a password manager (at least 15 characters, up to 512 UTF-8 bytes). Setup writes the owner hash inside the private mount as `/data/owner.hash`. Keep that file private even in backups. Run the setup command once. Demo and hardware can share the owner hash in the same mount and store calls separately in `/data/demo` and `/data/hardware`. For stricter separation use a fresh dedicated data directory and repeat setup there. If setup fails, stop and check volume ownership and the error. Do not add a default password.
+Check each command before continuing. Both Compose files use `pull_policy: never` so the application image must be built locally or loaded from a verified archive. Building requires access to the pinned base image and declared package sources. The running recorder needs neither. At setup, enter a long unique passphrase from a password manager (at least 15 characters, up to 512 UTF-8 bytes). Setup writes the owner hash inside the private mount as `/data/owner.hash`. Keep that file private even in backups. Run setup once per mode with different passphrases. Each selected mode maps only its own directory to `/data`. The helper validates the app root inside a one-shot container before launching. Setup refuses to overwrite an existing credential. If setup fails, stop and check volume ownership and the error. Do not add a default password.
 
-With `FILE=compose.yaml` now, repeat these checks later with `FILE=compose.hardware.yaml` on the hardware configuration.
+For hardware repeat the inspection below with `FILE=compose.hardware.yaml` and `ENVFILE=.env.hardware`. Confirm the inactive directory and owner hash are absent from every mount.
 
 ```sh
 FILE=compose.yaml
-CID=$(docker compose -f "$FILE" ps -q radio)
+ENVFILE=.env.demo
+CID=$(docker compose --env-file "$ENVFILE" -f "$FILE" ps -q radio)
 docker inspect --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Privileged}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' "$CID"
 docker inspect --format '{{json .Mounts}} {{json .HostConfig.Tmpfs}} {{json .NetworkSettings.Ports}}' "$CID"
 docker inspect --format '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}} {{json .HostConfig.LogConfig}}' "$CID"
@@ -107,9 +117,12 @@ docker inspect --format '{{json .NetworkSettings.Networks}}' "$CID"
 docker exec "$CID" id
 docker exec "$CID" sh -c 'grep -E "CapEff|NoNewPrivs" /proc/1/status && ls -ldn /data && test -w /data && ! test -w /'
 docker port "$CID"
+docker exec "$CID" sh -c 'cat /proc/self/cgroup && cd /sys/fs/cgroup && grep -H . cpu.max memory.max memory.swap.max pids.max'
 ```
 
 Expect one CPU, 384 MiB, 80 processes or threads, an 8 MiB temporary mount and the local log driver with 3 files of 2 MiB each. Verify 18765:18765, read-only root, no privileged mode, all capabilities dropped (effective zero), no-new-privileges set to 1, bounded resources and logs, just the intended private data bind plus temporary storage, and one dedicated bridge. Run `docker network inspect` with the exact network name shown and confirm no other service shares it. The demo bridge must be dedicated to this service. The only web publication must be `127.0.0.1:18765`. A bind on `0.0.0.0`, LAN, tailnet or IPv6 wildcard is a failure. If loopback publishing fails on the installed Engine, stop and continue with the local demo. **Never widen the web bind.**
+
+In a private cgroup v2 namespace, expect a one-core CPU quota (two equal numeric fields in cpu.max), 402653184 bytes in memory.max and 80 in pids.max. For the optional worker, check its own container ID and expect one core, 2147483648 bytes, zero in memory.swap.max and 80 tasks. If these files are missing, the host uses cgroup v1 or the container sees the host namespace, have the administrator verify the corresponding controls for that exact process from the host. A mismatch or unconstrained `max` on a required control is a failure. Stop the affected services and resolve it before proceeding. Docker inspect shows the requested configuration even when the kernel does not apply it.
 
 Perform the [outbound canary test](#verify-outbound-filtering-independently) with the demo file now.
 
@@ -149,14 +162,14 @@ For each direct denial use, for example, `curl --noproxy '*' -v --connect-timeou
 
 ## 4. Plan the separate hardware network
 
-This section is for a later, authorized hardware trial. First disable **only** the new dedicated Serve listener if enabled (`tailscale serve --https=8443 off`, after verifying syntax for your CLI), verify the other services still work, and stop the demo with `docker compose -f compose.yaml down`. Never use a global Serve reset or Docker prune. The two Compose files are **alternatives**. Use one at a time with `-f`. Combining them can leave unintended bindings or network memberships.
+This section is for a later, authorized hardware trial. First disable **only** the new dedicated Serve listener if enabled (`tailscale serve --https=8443 off`, after verifying syntax for your CLI), verify the other services still work, and stop the demo with `python3 tools/deploy.py demo down`. Never use a global Serve reset or Docker prune. The two Compose files are **alternatives**. Use one at a time with `-f`. Combining them can leave unintended bindings or network memberships.
 
 Reserve fixed, different RFC 1918 IPv4 addresses for the NAS LAN interface and scanner. Check subnet masks and exclude network, broadcast, gateway, VPN, other container and unused addresses. The software rejects addresses ending in .0 and .255. Confirm the device identities locally with the owner. Use an isolated trusted scanner LAN or VLAN, with anti-spoofing and no guest access. A fixed IP alone cannot authenticate the source. Audio, status and control are unencrypted on this path.
 
-Set `NAS_LAN_IP` and `SCANNER_IP` in `.env` to these addresses. Use a free even `RTP_PORT` such as 41000. Keep `RADIO_FIREWALL_CONFIRMED=no`. This prevents the recorder from opening a hardware session. Docker can still create a bridge and publish ports before the process refuses startup, so do not run `up` yet. Check the resolved mapping without starting the service.
+Set `NAS_LAN_IP` and `SCANNER_IP` in `.env.hardware` to these addresses. Keep `RTP_PORT=41000`. If busy, stop and resolve the conflict. The launcher rejects changes to the reviewed host ports and rejects invalid or identical private addresses before requesting publication. Keep `RADIO_FIREWALL_CONFIRMED=no`. This prevents the recorder from opening a hardware session. Docker can still create a bridge and publish ports before the process refuses startup, so do not run `up` yet. Check the resolved mapping without starting the service.
 
 ```sh
-docker compose -f compose.hardware.yaml config
+python3 tools/deploy.py hardware check
 ```
 
 The desired port map is TCP `127.0.0.1:18765 → container:8080` and UDP `NAS_LAN_IP:41000 → container:41000`. Uniden's RTSP method table shows one UDP client port in SETUP. Here that is `client_port=41000`. Keep adjacent ports closed. If firmware requires RTCP or a different port, stop and review the receiver implementation. Do not forward a range. UDP 50536 status uses an outgoing connected socket with stateful replies. Leave that port unpublished.
@@ -176,10 +189,10 @@ On Docker's iptables backend the forwarding policy commonly belongs in `DOCKER-U
 
 ### Verify outbound filtering independently
 
-Use a test host and closed lab network you control, without sensitive data. Have the administrator confirm a canary TCP listener is reachable from an allowed control host and observe the recorder-specific firewall counters. A failed connection to an absent listener proves nothing. For example, replace both uppercase placeholders with the numeric address and open port of your own authorized, non-scanner test listener. This diagnostic substitutes a tiny Python process for the recorder, does not load the app, and does not publish ports. It uses the local image from section 3. Test the demo bridge separately before stopping the demo in section 4 by using `compose.yaml` in the same command while that service is running.
+Use a test host and closed lab network you control, without sensitive data. Have the administrator confirm a canary TCP listener is reachable from an allowed control host and observe the recorder-specific firewall counters. A failed connection to an absent listener proves nothing. For example, replace both uppercase placeholders with the numeric address and open port of your own authorized, non-scanner test listener. This diagnostic substitutes a tiny Python process for the recorder, does not load the app, and does not publish ports. It uses the local image from section 3. Test the demo bridge separately before stopping the demo in section 4 by substituting `.env.demo` and `compose.yaml` in the same command while that service is running.
 
 ```sh
-docker compose -f compose.hardware.yaml run --rm --no-deps --entrypoint python radio \
+docker compose --env-file .env.hardware -f compose.hardware.yaml run --rm --no-deps --entrypoint python radio \
   -I -c 'import socket,sys,ipaddress
 ip = str(ipaddress.IPv4Address(sys.argv[1]))
 s = socket.socket()
@@ -196,7 +209,7 @@ Any successful connection is a failure. Require a matching deny counter plus no 
 After applying the firewall, check `RADIO_FIREWALL_CONFIRMED=no` and the exact numeric bind addresses in the resolved hardware file once more. The following 30-second diagnostic temporarily publishes the specified ports, starts only a UDP listener, and prints no packet content. It uses the configured RTP port. Keep the scanner disconnected. During the test have an approved lab peer on the LAN, with a different IP from the scanner, send a single harmless test datagram to the exact NAS LAN address and RTP port.
 
 ```sh
-docker compose -f compose.hardware.yaml run --rm --no-deps --service-ports --entrypoint python radio \
+docker compose --env-file .env.hardware -f compose.hardware.yaml run --rm --no-deps --service-ports --entrypoint python radio \
   -I -c 'import os,socket
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
     s.bind(("0.0.0.0", int(os.environ["RTP_PORT"])))
@@ -212,31 +225,92 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
 
 Require both a recorded firewall drop and no delivered packet. An idle timeout alone is inconclusive. Confirm the temporary container is gone. Verify positive receipt from the actual scanner only in the authorized hardware trial.
 
+### Create a separate hardware owner
+
+While both confirmations still say `no`, run `python3 tools/deploy.py hardware setup` and choose a different passphrase. This command performs only local setup. To preserve legacy data, make the stopped copy below before starting this mode.
+
 ## 5. Authorize the hardware trial only after all gates pass
 
-Review the [hardware checklist](hardware-checklist.md), especially traffic authorization and releasing the single audio session. Confirm the owner hash exists, the mode is explicit, and the administrator has verified firewall protection. Only now set `RADIO_FIREWALL_CONFIRMED=yes` in the private `.env`. That switch is an operator assertion. It establishes no security by itself. **These commands initiate real scanner traffic.**
+Review the [hardware checklist](hardware-checklist.md), especially traffic authorization and releasing the single audio session. Confirm the owner hash exists, the mode is explicit, and the administrator has verified firewall protection. The supplied `.env.hardware.example` has `RADIO_FIREWALL_CONFIRMED=no` and `RADIO_CLEAR_ONLY_CONFIRMED=no`. **Only the owner** should change each value to yes in the private `.env.hardware`, after independently verifying the effective firewall and authorized clear-only source. Neither setting proves those conditions. A missing encryption indicator cannot authorize recording. **These commands initiate real scanner traffic.**
 
 ```sh
-docker compose -f compose.hardware.yaml up -d --no-build
-docker compose -f compose.hardware.yaml ps
+python3 tools/deploy.py hardware up
+python3 tools/deploy.py hardware ps
 ```
 
 Repeat section 3's inspection with the hardware file and re-enable only the dedicated Serve listener after the proxy and grant checks, including local reachability, Serve, policy and all denial tests. Confirm the new UDP mapping and exact interfaces. Observe the permitted TCP and UDP flows, deny counters and host egress separately. Review the first calls on the scanner front panel and continue only after the checklist passes. If the host restarts, the network changes or an update changes firewall behavior, repeat the gates. Closing the browser leaves the background recorder running. A process failure or a reboot requires a manual hardware restart after the safety checks. Recording can run offline once the image, owner and configuration are present. Remote playback depends on Tailscale and a working HTTPS path.
 
-## 6. Backups, password changes and rollback
+After a reboot or outage, keep the dedicated Serve listener disabled while confirming the firewall loaded for the correct bridge, the reserved IP addresses still match, the UDP mapping is safe, the storage mount is healthy and the audio session is free. Restore both confirmations to no while repeating section 4. Repeat the owner gates above and the two hardware commands to resume. Recheck access and the first calls before restoring the listener.
+
+## 6. Optional local worker
+
+The recorder-only command never loads `compose.ai.yaml`. No AI mount or model is required. The deployed demo with its own owner login is the safe place to try the worker. The credential-free loopback trial stays recorder-only.
+
+1. Complete the protected demo first. Stop just this project with `python3 tools/deploy.py demo down`. The following folders must be new, independent and outside the project, backups and both archives. Prepare separate job folders with hard filesystem quotas, for example 32 MiB each, and mode 0700 for the mapped UID 18765. The untrusted worker has write access to results, so the application budget alone cannot enforce a hard disk ceiling. Use separate filesystem or project quotas for the handoff directories, never a UID-wide limit that could starve the recorder. Leave AI off if quotas or RAM headroom are unavailable.
+2. Create a private configuration and prepare reviewed weights. The model tool requires CPython 3.12 and a network only during explicit preparation on a trusted development computer. Review the model license, revision, size and checksum before accepting. Use a new destination for each preparation. The example below requests transcription alone. To include the optional summary model, request `tiny.en qwen` together after reviewing both licenses. Do not type a model path into a browser.
+3. For the examples below, use the same administrator-controlled locations as in section 2 and adapt the new paths to your volume. Transfer the completed models directory securely if using a separate build host. Set only this directory and its individually verified regular files to mapped owner 18765, directories 0700 and files 0600. The administrator running the launcher must also be able to inspect these names. An empty dedicated model directory is acceptable for a no-model startup check.
+
+```sh
+umask 077
+test ! -e .env.demo.ai && cp .env.demo.ai.example .env.demo.ai
+sudo mkdir -m 700 /volume1/private/relay-demo-inbox &&
+  sudo chown 18765:18765 /volume1/private/relay-demo-inbox
+sudo mkdir -m 700 /volume1/private/relay-demo-results &&
+  sudo chown 18765:18765 /volume1/private/relay-demo-results
+# On the trusted preparation host, choose a new absolute destination
+python3.12 -m worker.prepare /volume1/private/relay-demo-models tiny.en
+```
+
+Inspect `.env.demo.ai`. Check paths, mode and the separate `AI_BUDGET_MIB` allocation. Confirm quotas, file ownership and permissions before proceeding. Compose requests one CPU, 2 GiB memory, 80 tasks, 64 MiB temporary storage and bounded logs for a single low-priority worker. Verify enforcement as in section 3 before enabling jobs. Models are separate from the application budget. Reserve enough real disk and memory for UGOS, Jellyfin and the recorder first. Recheck after reboot. If an image build is blocked, restore recorder-only operation.
+
+```sh
+python3 tools/deploy.py demo --ai check
+python3 tools/deploy.py demo --ai build
+python3 tools/deploy.py demo --ai up
+python3 tools/deploy.py demo --ai ps
+```
+
+The overlay adds the `ai` profile and two private handoff mounts to the app. The worker must have network mode `none`, no ports, no archive, credentials or NAS shares, read-only `/models` and `/inbox`, read-write `/results` and temporary storage only. Inspect the worker container ID from `docker ps` with the section 3 commands. Check its limits, effective UID, capabilities and mounts. Verify no proxy, registry or other secret variables were injected by local Docker client configuration. Remove any injector for this dedicated build account before running. The worker starts with no automatic transcription. Opt in from the console after the verified models appear. A missing or altered model should leave that capability unavailable. Stop and verify files against the trusted sources again before restarting the worker.
+
+To return to recorder-only operation, first pause processing and cancel active work in the app. Let it finish cleanup. Disable any automatic schedules to prevent future processing if re-enabled. Then run the commands below. The stopped bind mounts remain on disk. Existing recordings and bookmarks are retained. Removing the overlay does not erase private derivatives, future scheduling state or backups. Use the app's removal controls first if you intend to remove generated content. Protect any unprocessed working files after an unexpected shutdown. Never restore an old inbox, results directory or stale exchange from backup.
+
+```sh
+python3 tools/deploy.py demo --ai down
+python3 tools/deploy.py demo up
+```
+
+Hardware opt-in is a separate later owner decision. Use `.env.hardware.ai.example` copied to `.env.hardware.ai`, separate production handoff folders, separately verified production models and the hardware mode argument in place of demo. Do not enable automatic processing until checking rights, idle availability, model accuracy and storage. Repeat all hardware gates before every manual start. For recovery after a worker fault, stop and remove the overlay as above with the hardware argument, then resume the base recorder only after those checks.
+
+## 7. Backups, password changes and rollback
+
+### Copying a legacy archive
+
+Stop **all** old processes using the mixed directory, check their status and make a verified, encrypted backup of the complete stopped tree and old image. Keep that directory untouched. Work from a private restored copy under the original numeric ownership. Use the new version's owner setup for each destination first, with different passphrases. Neither destination may have been started. Do not copy an old owner hash. If a legacy mode has no archive, skip it.
+
+On a trusted Linux maintenance host with local access to these copies, run as the service UID, with read and traversal permissions on just the required paths. Use the corresponding mapped UID and GID where applicable. Substitute the real absolute local paths. The launcher and archive tools must be accessible from the reviewed code directory. Avoid making the rest of the NAS readable to this UID.
+
+```sh
+sudo -u '#18765' -g '#18765' python3 -B tools/migrate_archive.py --stopped-and-backed-up demo /volume1/private/legacy-copy /volume1/private/relay-demo
+sudo -u '#18765' -g '#18765' python3 -B tools/migrate_archive.py --stopped-and-backed-up hardware /volume1/private/legacy-copy /volume1/private/relay-production
+```
+
+The v2 root layout keeps the v1 WAV and SQLite format. The copier locks the selected archive, copies only its private WAVs and index, checks hashes, SQLite integrity, version, source and each ready file's size. It refuses links, mixed sources, journals requiring recovery or unexpected files. The old data stays in place. Never remove a journal by hand. If necessary, reconcile a separate copy using the trusted old version in an isolated maintenance environment. An interrupted copy leaves a marker that blocks serving. Keep the failed copy for inspection, use a fresh destination with a new owner, and retry from the verified backup. Check call counts, IDs, fractional timestamps, playback, bookmarks and permissions after starting the selected mode. Use only synthetic fixtures until the hardware gates pass.
+
+### Routine backup and rollback
 
 - Before any update, save the reviewed source, lockfiles, image ID, private configuration, tailnet policy and scoped firewall rules. Use `docker image inspect sds-private:1-local --format '{{.Id}}'` and `docker image save -o /PRIVATE_BACKUP/previous-image.tar sds-private:1-local` with a fresh file on an encrypted, access-controlled backup volume. Check space first.
-- Set `FILE` to the active file. Stop gracefully with `docker compose -f "$FILE" stop`. Confirm it has stopped. Take a consistent snapshot or verified backup of the **entire** private data directory, including SQLite side files, owner hash, bookmarks and WAVs, preserving numeric ownership and modes. A copy of the database alone is incomplete. Keep an encrypted offline copy. Test restore on an isolated system with synthetic data before trusting the process.
+- Stop gracefully with `python3 tools/deploy.py demo stop`, replacing demo with hardware if applicable. Add `--ai` before stop if enabled. Confirm it has stopped. Take a consistent snapshot or verified backup of the **entire** private data directory, including SQLite side files, mode marker, owner hash, bookmarks, WAVs, derived databases, edits and reports, preserving numeric ownership and modes. A copy of the database alone is incomplete. Keep an encrypted offline copy. Test restore on an isolated system with synthetic data before trusting the process.
 - To rotate a forgotten or compromised password, first disable just the recorder's Serve listener and stop the service. Back up the data. Have the local administrator move only `owner.hash` into a secure recovery location outside the mount. Repeat the interactive setup with the active Compose file. Restarting invalidates in-memory sessions. Protect or retire the old hash and change any reused password. A restored backup may contain the old credential.
 - Review updates to code, image digest and dependencies. Re-run offline tests and a container demo with **separate test data**. Check for data-format changes. Use a distinct image tag or preserve the previous image before rebuilding. Verify the deployed image ID, effective ports, streaming, archive search, bookmarks, denial tests and resource use after every change.
-- To roll back, remove only the new Serve listener, stop this project and set the confirmation flag back to no. Restore the previous reviewed source and settings. Restore a matching, verified snapshot into a **new** private directory, preserve the newer data intact, and update `RADIO_DATA_DIR`. Load the previously saved image using `docker image load -i /PRIVATE_BACKUP/previous-image.tar` and verify its ID. Do not run an older schema against the only current archive. Keep newer calls for a separate reconciliation. Repeat the safety gates and start only the verified version with `up -d --no-build`. If no safe release is available, leave it stopped.
-- For retirement, remove only the dedicated Serve listener and radio-specific grant after reviewing overlaps, then `docker compose -f "$FILE" down`. Have the administrator retire only the matching firewall entries once the ports are gone. Verify Friends media access. Handle archives, downloaded WAVs, snapshots and backups under your privacy and retention rules. Playback downloads are independent copies outside app access control.
+- To roll back, remove only the new Serve listener, stop this project and set both hardware confirmations back to no. Restore the previous reviewed source and settings. Restore a matching, verified snapshot into a **new** private directory, preserve the newer data intact, and update only that mode’s data-directory variable. Load the previously saved image using `docker image load -i /PRIVATE_BACKUP/previous-image.tar` and verify its ID. Do not run an older schema against the only current archive. Keep newer calls for a separate reconciliation. Repeat the safety gates and start only the verified version using the matching reviewed launcher and mode. When reverting to v1, restore only that version’s stopped backup in an isolated location. Do not share an old mixed mount across processes. If isolation cannot be maintained, keep v1 offline. If no safe release is available, leave it stopped.
+- For retirement, remove only the dedicated Serve listener and radio-specific grant after reviewing overlaps, then `python3 tools/deploy.py demo down` with the correct mode and optional `--ai` before down. Have the administrator retire only the matching firewall entries once the ports are gone. Verify Friends media access. Handle archives, downloaded WAVs, snapshots and backups under your privacy and retention rules. Playback downloads are independent copies outside app access control.
 
 ### Reference points to check on the installed versions
 
 - [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/) covers binding to localhost, the pre-28 same-L2 caveat and direct routing.
+- [Profiles](https://docs.docker.com/compose/how-tos/profiles/), [network isolation](https://docs.docker.com/engine/network/drivers/none/) and [resource limits](https://docs.docker.com/engine/containers/resource_constraints/) are relevant to worker deployment.
 - [Compose trust model](https://docs.docker.com/compose/trust-model/) explains why to inspect resolved configuration, file mounts, image and build context.
 - [Docker firewall filtering](https://docs.docker.com/engine/network/packet-filtering-firewalls/) covers firewall backends and port publication.
-- [Private Docker access with Tailscale](https://tailscale.com/docs/solutions/host-private-server-docker) and [Serve CLI](https://tailscale.com/kb/1242/tailscale-serve) describe the reverse proxy and HTTPS. [Policy syntax](https://tailscale.com/kb/1337/acl-syntax) covers grants and tests.
+- [Private Docker access with Tailscale](https://tailscale.com/docs/solutions/host-private-server-docker), [grants](https://tailscale.com/docs/features/access-control/grants/grants-explained) and [Serve CLI](https://tailscale.com/kb/1242/tailscale-serve) describe the reverse proxy and HTTPS. [Policy syntax](https://tailscale.com/kb/1337/acl-syntax) covers grants and tests.
 
-These are operator references. This guide assumes current CLI syntax and standard bridge networking. Neither those pages nor a particular UGOS firewall backend were verified during the offline build.
+These are operator references. This guide assumes current CLI syntax and standard bridge networking. The official documentation requests were blocked by the development proxy. The actual UGOS firewall backend, Tailscale version and deployment are unverified.
