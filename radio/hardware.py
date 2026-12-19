@@ -304,6 +304,7 @@ class Hardware:
     def __init__(self, ip: str, rtp_port: int):
         self.ip = validate_ip(ip)
         self.rtp_port = validate_port(rtp_port)
+        self._excluded = False
 
     def run(self, sink: Sink, stop: Event) -> None:
         delay = 1
@@ -333,6 +334,10 @@ class Hardware:
             server_port, ssrc = control.start(self.rtp_port, stop)
             peer = (self.ip, server_port)
             stream = RTPStream(ssrc)
+            # A retry starts with fresh RTP ordering but the same exclusion.
+            # Otherwise a reordered pre-clear packet could survive in the new
+            # decoder until the first explicit clearance arrives.
+            stream.exclude(self._excluded)
             online = False
             last = monotonic()
             keepalive = last
@@ -358,7 +363,8 @@ class Hardware:
                 if status.sock in ready:
                     xml = status.receive()
                     if xml is not None:
-                        sink.status(xml)
+                        self._excluded = bool(sink.status(xml))
+                        stream.exclude(self._excluded)
                 frames = []
                 if audio in ready:
                     try:

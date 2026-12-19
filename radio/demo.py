@@ -12,7 +12,8 @@ from threading import Event
 from .model import Sink
 from .rtp import RTPStream
 
-FRAME_SECONDS = .02
+FRAME_MS = 20
+POLL_MS = 250
 SLOT_FRAMES = 600
 SEED_SECONDS = 120
 
@@ -88,14 +89,17 @@ def frames(*, status_loss: bool = False) -> Iterator[tuple[bytes | None, bytes]]
     seq = 65500
     ts = 0xFFFFFC00
     for index, (station, duration) in enumerate(SCHEDULE):
-        previous = None
+        poll = 0
         for offset in range(SLOT_FRAMES):
-            # Short squelch closure during a call exercises the end delay.
+            # The scanner is sampled at the poll instant. It never announces
+            # an onset or closure merely because the synthetic sound changed.
             quiet = offset >= duration or 136 <= offset < 146
-            xml = station.xml(quiet) if quiet != previous or not offset % 10 else None
-            previous = quiet
-            if status_loss and index == 6 and 200 <= offset < 310:
-                xml = None
+            xml = None
+            if offset * FRAME_MS >= poll:
+                at = poll // FRAME_MS
+                if not (status_loss and index == 6 and 200 <= at < 310):
+                    xml = station.xml(at >= duration or 136 <= at < 146)
+                poll += POLL_MS
             payload = b"\xff" * 160 if quiet else _payload(index, offset)
             header = struct.pack("!BBHII", 0x80, 0, seq, ts, 0x7812)
             yield xml, header + payload
@@ -103,34 +107,48 @@ def frames(*, status_loss: bool = False) -> Iterator[tuple[bytes | None, bytes]]
             ts = (ts + 160) % (1 << 32)
 
 
+def events(*, status_loss: bool = False) -> Iterator[tuple[int, bytes | None, bytes]]:
+    """Interleave 250 ms GSI and 20 ms RTP on their own exact deadlines."""
+    for n, (xml, packet) in enumerate(frames(status_loss=status_loss)):
+        at = n * FRAME_MS
+        if xml:
+            yield at - at % POLL_MS, xml, b""
+        yield at, None, packet
+
+
 def _send(sink: Sink, stream: RTPStream, xml: bytes | None, packet: bytes) -> None:
     if xml:
         sink.status(xml)
-    for pcm, gap in stream.feed(packet):
-        sink.audio(pcm, gap)
+    else:
+        for pcm, gap in stream.feed(packet):
+            sink.audio(pcm, gap)
 
 
 def seed(sink: Sink, advance: Callable[[float], None]) -> None:
     """Replay two minutes at a virtual clock, without sleeping or networking."""
     stream = RTPStream()
-    for xml, packet in frames():
+    previous = 0
+    for at, xml, packet in events():
+        advance((at - previous) / 1000)
         _send(sink, stream, xml, packet)
-        advance(FRAME_SECONDS)
+        previous = at
+    advance(SEED_SECONDS - previous / 1000)
 
 
 class Demo:
     def run(self, sink: Sink, stop: Event) -> None:
         sink.connection(True)
-        deadline = time.monotonic()
         try:
             while not stop.is_set():
                 stream = RTPStream()
-                for xml, packet in frames(status_loss=True):
-                    if stop.is_set():
+                start = time.monotonic()
+                for at, xml, packet in events(status_loss=True):
+                    remaining = start + at / 1000 - time.monotonic()
+                    if stop.wait(max(remaining, 0)):
                         return
+                    if remaining < -.1:
+                        start -= remaining  # avoid bursts after a long scheduler stall
                     _send(sink, stream, xml, packet)
-                    deadline = max(deadline + FRAME_SECONDS, time.monotonic())
-                    if stop.wait(deadline - time.monotonic()):
-                        return
+                stop.wait(max(0, start + SEED_SECONDS - time.monotonic()))
         finally:
             sink.connection(False)

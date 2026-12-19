@@ -69,6 +69,13 @@ class Recorder:
         self.audio_time = self.status_time = float("-inf")
         self.recording = "ready"
         self.failed = False
+        self.pending_count = self.write_errors = 0
+        self.last_save = None
+        self.health = None  # optional non-blocking event sink
+
+    def _event(self, kind):
+        if self.health is not None:
+            self.health.event(kind, time.time())
 
     def start(self):
         # Historical demo calls use a virtual clock. Never open a hardware adapter here.
@@ -103,11 +110,13 @@ class Recorder:
     def _enqueue(self, clip):
         try:
             self.pending.put_nowait(clip)
+            self.pending_count += 1
         except queue.Full:
             self.dropped += 1
             self.recording = "overloaded"
+            self._event("drop")
 
-    def _save(self, clip):
+    def _save(self, clip, queued=False):
         try:
             self.archive.save(clip)
         except StorageLimit:
@@ -117,15 +126,20 @@ class Recorder:
         else:
             state = "ready"
         with self.lock:
+            if queued:
+                self.pending_count -= 1
             self.recording = state
             if state != "ready":
                 self.dropped += 1
+                self.write_errors += int(state == "error")
+                self._event("drop")
             else:
+                self.last_save = time.time()
                 self.saved += 1
 
     def _writer(self):
         while (clip := self.pending.get()) is not None:
-            self._save(clip)
+            self._save(clip, queued=True)
 
     def _receive(self):
         try:
@@ -137,11 +151,18 @@ class Recorder:
     def close(self):
         self.stop.set()
         self.radio.join()
-        self.pending.put(None)
+        while self.writer.is_alive():
+            try:
+                self.pending.put(None, timeout=.25)
+                break
+            except queue.Full:
+                continue
         self.writer.join()
 
     def connection(self, online: bool):
         with self.lock:
+            if self.online != online:
+                self._event("online" if online else "offline")
             if not online:
                 self.segment.flush()
                 self.live.clear()
@@ -151,7 +172,7 @@ class Recorder:
                 self.seen = True
             self.online = online
 
-    def status(self, xml: bytes):
+    def status(self, xml: bytes) -> bool:
         with self.lock:
             now = time.monotonic()
             try:
@@ -159,12 +180,17 @@ class Recorder:
             except ValueError:
                 self.invalid += 1
             else:
+                if self.segment.state == "encrypted":
+                    self.live.clear()
                 self.last_status = time.time()
                 self.status_time = now
+            return self.segment.state == "encrypted"
 
     def audio(self, pcm: bytes, gap: bool = False):
         with self.lock:
-            self.gaps += int(gap)
+            if gap:
+                self._event("gap")
+                self.gaps += 1
             self.audio_time = time.monotonic()
             self.last_audio = time.time()
             safe = self.segment.audio(pcm, gap, self.audio_time, self.last_audio)
@@ -179,10 +205,16 @@ class Recorder:
                 state = "stale"
             channel = Channel() if state in ("offline", "stale", "encrypted") else self.segment.channel
             recording = self.recording if self.writer.is_alive() else "error"
-            if recording == "ready" and state in ("receiving", "stale"):
-                recording = "recording"
+            saving = self.pending_count > 0
+            capturing = self.segment.capturing
+            if recording == "ready":
+                recording = "recording" if capturing else "saving" if saving else "waiting"
             return dict(
                 levels=self.live.levels(), mode=self.config.mode, online=online, failed=self.failed, state=state,
+                capturing=capturing, saving=saving, pending=self.pending_count,
+                status_fresh=online and state != "stale" and now - self.status_time <= 1.5,
+                uncertain=state == "stale" or self.segment.uncertain,
+                last_save=self.last_save, write_errors=self.write_errors,
                 recording=recording, channel=asdict(channel), uptime=int(now - self.since),
                 last_audio=self.last_audio, last_status=self.last_status, reconnects=self.reconnects,
                 gaps=self.gaps, invalid=self.invalid, dropped=self.dropped, saved=self.saved,

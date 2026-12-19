@@ -80,7 +80,7 @@ class SegmentTests(TestCase):
         self.clips = []
         self.seg = Segmenter(self.clips.append, .04, .65)
 
-    def frame(self, t, pcm=b"\x11\x00" * 160, gap=False):
+    def frame(self, t, pcm=b"\x11\x04" * 160, gap=False):
         return self.seg.audio(pcm, gap, t, 1_700_000_000 + t)
 
     def test_four_transmissions_end_to_end(self):
@@ -142,14 +142,15 @@ class SegmentTests(TestCase):
 
     def test_pre_roll_timing_tail_and_gap(self):
         self.seg.status(NORTH.xml(True), 0)
-        self.frame(0)
-        self.frame(.02, gap=True)
-        self.frame(.04)
+        noise = b"\x11\x00" * 160
+        self.frame(0, noise)
+        self.frame(.02, noise, gap=True)
+        self.frame(.04, noise)
         self.seg.status(NORTH.xml(), .06)
         self.frame(.06)
         self.seg.status(NORTH.xml(True), .08)
-        self.frame(.08)
-        self.frame(.74)
+        self.frame(.08, noise)
+        self.frame(.74, noise)
         self.assertEqual(len(self.clips), 1)
         clip = self.clips[0]
         self.assertAlmostEqual(clip.start, 1_700_000_000.02, places=5)
@@ -165,7 +166,7 @@ class SegmentTests(TestCase):
         self.frame(.04)
         self.seg.flush()
         self.assertEqual(self.clips[0].channel.name, "East Patrol")
-        self.assertEqual(self.clips[0].pcm, bytes(320) + b"\x11\x00" * 160)
+        self.assertEqual(self.clips[0].pcm, bytes(320) + b"\x11\x04" * 160)
 
     def test_status_gaps_do_not_inherit_metadata(self):
         self.seg.status(NORTH.xml(), 1)
@@ -194,7 +195,12 @@ class SegmentTests(TestCase):
             self.assertEqual(self.frame(2), bytes(320))
             self.assertEqual(self.seg.state, "encrypted")
             self.seg.status(NORTH.xml(), 2.1)
-            self.frame(2.1)
+            self.assertEqual(self.frame(2.1), bytes(320))
+            self.seg.flush()
+            self.assertEqual(self.frame(2.2), bytes(320))
+            clear = NORTH.xml().replace(b'Property ', b'Property Encrypted="no" ')
+            self.seg.status(clear, 2.3)
+            self.assertNotEqual(self.frame(2.3), bytes(320))
             self.seg.flush()
             self.assertEqual(len(self.clips[-1].pcm), 320)
         self.assertEqual(len(self.clips), 3)

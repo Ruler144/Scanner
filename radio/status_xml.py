@@ -14,6 +14,7 @@ from .model import Channel
 class Snapshot:
     channel: Channel
     state: str
+    explicit_clear: bool = False
 
 
 def load_xml(xml: bytes) -> Element:
@@ -82,22 +83,28 @@ def _frequency(raw: str) -> int | None:
     return hz if 100_000 <= hz <= 2_000_000_000 else None
 
 
-def _encrypted(root: Element) -> bool:
+def _encryption(root: Element) -> tuple[bool, bool]:
+    clear = False
     for node in root.iter():
         for key, value in node.attrib.items():
             value = value.strip().lower()
             if key.lower() in {"enc", "encrypted", "encryption", "scrambled"}:
                 if value not in {"", "off", "none", "false", "0", "no", "clear"}:
-                    return True
+                    return True, False
+                if ((node is root or node is root.find("Property")) and
+                        key.lower() in {"encrypted", "encryption", "enc"} and
+                        value in {"off", "false", "0", "no", "clear"}):
+                    clear = True
             if key.lower() in {"p25status", "status", "d_status", "digitalstatus", "mode"}:
                 if re.search(r"\b(enc|encrypted|scrambled|aes|des)\b", value):
-                    return True
-    return False
+                    return True, False
+    return False, clear
 
 
 def parse_status(xml: bytes) -> Snapshot:
     root = load_xml(xml)
-    if _encrypted(root):
+    encrypted, clear = _encryption(root)
+    if encrypted:
         return Snapshot(Channel(), "encrypted")
     fields = _index(root)
 
@@ -133,4 +140,4 @@ def parse_status(xml: bytes) -> Snapshot:
         hz=_frequency(freq or attr(node, "Freq", "Frequency")),
         modulation=_label(mod or attr(node, "Mod", "Modulation")),
     )
-    return Snapshot(channel, state)
+    return Snapshot(channel, state, clear)

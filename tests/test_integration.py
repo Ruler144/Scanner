@@ -22,8 +22,8 @@ from radio.web import create_app
 
 ORIGIN = "http://127.0.0.1:18765"
 WRITES = {"Origin": ORIGIN, "X-Console": "1"}
-PCM = b"\x11\x00" * 160
-SECOND = b"\x22\x00" * 160
+PCM = b"\x11\x04" * 160
+SECOND = b"\x22\x04" * 160
 
 
 class ScriptedSource:
