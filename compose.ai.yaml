@@ -1,0 +1,66 @@
+# Add to exactly one base file using tools/deploy.py --ai.
+services:
+  radio:
+    environment:
+      RADIO_AI: "1"
+      AI_BUDGET_MIB: ${AI_BUDGET_MIB:-512}
+    volumes:
+      - type: bind
+        source: ${AI_INBOX_DIR:?Set dedicated job inbox}
+        target: /inbox
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AI_RESULTS_DIR:?Set dedicated results directory}
+        target: /results
+        bind:
+          create_host_path: false
+  worker:
+    profiles: [ai]
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    image: relay-worker:1-local
+    pull_policy: never
+    network_mode: none
+    user: "18765:18765"
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 1.0
+    cpu_shares: 128
+    pids_limit: 80
+    restart: "no"
+    stop_grace_period: 20s
+    logging:
+      driver: local
+      options:
+        max-size: "1m"
+        max-file: "2"
+    environment:
+      RADIO_MODE: ${AI_MODE:?Select worker mode}
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    volumes:
+      - type: bind
+        source: ${AI_MODELS_DIR:?Set verified model directory}
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AI_INBOX_DIR:?Set dedicated job inbox}
+        target: /inbox
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AI_RESULTS_DIR:?Set dedicated results directory}
+        target: /results
+        bind:
+          create_host_path: false

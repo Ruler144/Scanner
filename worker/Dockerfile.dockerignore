@@ -1,0 +1,11 @@
+**
+!radio/__init__.py
+!radio/jobfiles.py
+!radio/contract.py
+!worker/__init__.py
+!worker/run.py
+!worker/weights.py
+!worker/infer.py
+!worker/build.sh
+!worker/build.lock
+!worker/select.cpp
