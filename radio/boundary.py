@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import JSONResponse
 
-PUBLIC = {"/", "/static/style.css", "/static/app.js", "/static/icons.svg", "/static/mark.svg", "/api/login"}
+PUBLIC = {"/", "/static/style.css", "/static/app.js", "/static/browse.js", "/static/daily.js", "/static/ai.js", "/static/daily.css", "/static/icons.svg", "/static/mark.svg", "/api/login"}
 HEADERS = {
     "Cache-Control": "private, no-store",
     "X-Content-Type-Options": "nosniff",

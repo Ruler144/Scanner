@@ -1,0 +1,225 @@
+"""Authenticated daily and optional derived-data APIs. Inputs stay in POST bodies."""
+from contextlib import contextmanager, suppress
+from datetime import timedelta
+import sqlite3
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from .browse import Channel
+from .daily import Daily, boundaries, chicago
+from .health import Health
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class Day(Body):
+    day: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+
+
+class View(Day):
+    channel: Channel | None = None
+    system: str = Field(default="", max_length=64)
+    talkgroup: str = Field(default="", pattern="^[0-9]{0,9}$")
+    name: str = Field(default="", max_length=64)
+    kind: Literal["", "conventional", "trunked", "unknown"] = ""
+    hz: int | None = Field(default=None, ge=1, le=2_000_000_000)
+    offset: int = Field(default=0, ge=0, le=2**31-1)
+
+
+class Backfill(Body):
+    first: str
+    last: str
+    confirm: bool = False
+
+
+class Settings(Body):
+    mode: Literal["off", "demand", "selected", "all"] | None = None
+    model: Literal["tiny.en", "base.en"] | None = None
+    channels: list[str] | None = None
+    talkgroups: list[str] | None = None
+    summary: bool | None = None
+    paused: bool | None = None
+    idle_start: int | None = None
+    idle_end: int | None = None
+
+
+class Schedule(Body):
+    enabled: bool
+    clock: str
+
+
+class Action(Body):
+    action: Literal["queue", "retry", "cancel", "remove"]
+
+
+class Edit(Body):
+    segment: int = Field(ge=0, le=511)
+    text: str = Field(min_length=1, max_length=2048)
+
+
+def open_jobs(root, config, archive, daily):
+    from .jobs import Jobs
+    return Jobs(root, config.mode, archive, Path("/inbox"), Path("/results"),
+                on_remove=daily.remove, on_change=daily.changed)
+
+
+@contextmanager
+def services(state, directory, config):
+    health = Health(directory)
+    health.thread.start()
+    receiver = state.recorder
+    receiver.health = health
+    daily = state.daily = Daily(directory, state.archive, health)
+    state.jobs = jobs = None
+    state.matching = None
+    state.ai_fault = False
+    try:
+        receiver.start()
+        try:
+            if config.ai:
+                try:
+                    jobs = open_jobs(directory, config, state.archive, daily)
+                    daily.enable(jobs)
+                    jobs.start()
+                    daily.start()
+                    state.jobs = jobs
+                    state.matching = jobs.matching
+                except Exception:
+                    # Missing model infrastructure must never take down the radio.
+                    state.ai_fault = True
+                    with suppress(Exception):
+                        daily.close()
+                    if jobs:
+                        with suppress(Exception):
+                            jobs.close()
+                        jobs = None
+                    daily.jobs = None
+            yield
+        finally:
+            with suppress(Exception):
+                daily.close()
+            if jobs:
+                with suppress(Exception):
+                    jobs.close()
+            receiver.close()
+    finally:
+        health.close()
+
+
+@contextmanager
+def validated():
+    try:
+        yield
+    except KeyError:
+        raise HTTPException(404, "Source unavailable") from None
+    except (ValueError, OverflowError):
+        raise HTTPException(422, "Check selection, capacity and input") from None
+    except BlockingIOError:
+        raise HTTPException(429, "Busy") from None
+
+
+def attach(app: FastAPI):
+    s = app.state
+
+    def require():
+        if not s.jobs:
+            raise HTTPException(409, "Local processing unavailable")
+        return s.jobs
+
+    @app.get("/api/ai")
+    def info():
+        today = chicago().date()
+        dates = dict(today=today.isoformat(), yesterday=(today-timedelta(days=1)).isoformat())
+        if not s.jobs:
+            return dict(enabled=False, fault=s.ai_fault, **dates)
+        try:
+            from .contract import ENGINE_VERSION
+            return dict(enabled=True, fault=s.daily.fault, engine=ENGINE_VERSION, schedule=s.daily.schedule(),
+                        **s.jobs.status(), **dates)
+        except (sqlite3.Error, OSError, ValueError):
+            return dict(enabled=False, fault=True, **dates)
+
+    @app.post("/api/ai/settings")
+    def configure(body: Settings):
+        with validated():
+            params = body.model_dump(exclude_none=True)
+            if params.get("mode") == "off":
+                params["summary"] = False
+            if params.get("summary") and params.get("mode", require().settings["mode"]) == "off":
+                raise ValueError
+            status = require().configure(params)
+            if not status["settings"]["summary"]:
+                s.daily.clear()
+            return info()
+
+    @app.post("/api/ai/schedule")
+    def schedule(body: Schedule):
+        with validated():
+            if body.enabled and not require().settings["summary"]:
+                raise ValueError
+            require()
+            return s.daily.schedule(body.enabled, body.clock)
+
+    @app.post("/api/ai/backfill")
+    def backfill(body: Backfill):
+        with validated():
+            start, end = boundaries(body.first)[0], boundaries(body.last)[1]
+            if end <= start or end - start > 367 * 86400:
+                raise ValueError
+            return require().backfill(start, end, body.confirm)
+
+    @app.get("/api/transcript/{key}")
+    def transcript(key: str):
+        with validated():
+            return require().transcript(key)
+
+    @app.post("/api/transcript/{key}")
+    def action(key: str, body: Action):
+        with validated():
+            return require().action(key, body.action)
+
+    @app.post("/api/transcript/{key}/edit")
+    def edit(key: str, body: Edit):
+        with validated():
+            return require().correct(key, body.segment, body.text)
+
+    @app.post("/api/daily")
+    def daily(body: View):
+        with validated():
+            fields = body.model_dump(exclude={"day", "offset"}, exclude_none=True)
+            filters = {k: v for k, v in fields.items() if v != ""}
+            if body.channel:
+                filters.pop("channel")
+                channel = body.channel.model_dump()
+                if channel["talkgroup"]:
+                    channel = {k: channel[k] for k in ("system", "talkgroup")}
+                if any(k in filters and filters[k] != v for k, v in channel.items()):
+                    raise ValueError
+                filters.update(channel)
+            view = s.daily.view(body.day, filters, body.offset)
+            state = s.recorder.snapshot()
+            view.update(capturing=state["capturing"], pending=state["pending"])
+            return view
+
+    @app.post("/api/daily/generate")
+    def generate(body: Day):
+        with validated():
+            status = require().status()
+            if (not status["settings"]["summary"] or status["settings"]["mode"] == "off"
+                    or "qwen" not in status["models"] or status["limited"]):
+                raise HTTPException(409, "Enable local summaries and verify worker and storage")
+            s.daily.generate(body.day)
+            return {"state": "pending"}
+
+    @app.post("/api/daily/remove")
+    def remove(body: Day):
+        with validated():
+            boundaries(body.day)
+            require().discard_summaries(body.day)
+            s.daily.remove(body.day)
+            return {"state": "removed"}

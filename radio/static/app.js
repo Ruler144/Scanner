@@ -33,7 +33,7 @@ function warn(message) {
 }
 async function request(path, body) {
   const ctrl = new AbortController();
-  const abort = setTimeout(() => ctrl.abort(), 7000);
+  const abort = setTimeout(() => ctrl.abort(), path === "daily" || path === "browse" || path === "ai/backfill" ? 60000 : 7000);
   try {
     const response = await fetch("/api/" + path, {
       method: body ? "POST" : "GET", mode: "same-origin", redirect: "error",
@@ -51,6 +51,8 @@ async function request(path, body) {
   }
 }
 function locked(reason) {
+  resetBrowse();
+  clearPrivateViews();
   csrf = "";
   stopLive();
   closeClip();
@@ -128,12 +130,19 @@ function renderStatus(s) {
   label("state", state[0], "badge light " + state[1]);
   label("connection", s.online ? "Connected" : s.failed ? "Receiver stopped" : "Offline", s.online ? "good" : "fail");
   const rec = {limited:"Storage limit", error:"Write failure", overloaded:"Queue full",
-    ready:s.online ? "Ready" : "Waiting", recording:"Active"};
+    waiting:"Waiting", recording:"Recording", saving:"Saving"};
+  $("saving").textContent = s.saving ? "Saving · " + s.pending : "Idle";
+  $("capturing").textContent = s.capturing ? "Recording" : "Waiting";
+  $("fresh").textContent = s.status_fresh ? "Fresh" : "No fresh report";
+  $("fresh").className = s.status_fresh ? "" : "warn";
   label("recording", rec[s.recording], ({recording:"good", limited:"warn", error:"fail", overloaded:"fail"})[s.recording] || "");
   $("channel").textContent = ({offline:"Receiver offline", encrypted:"Encrypted traffic",
     stale:"Uncertain channel"})[s.state] || title(ch);
   $("context").textContent = [ch.system, ch.department].filter(Boolean).join("  /  ") ||
     (s.state === "stale" ? "Waiting for current status" : "—");
+  if (s.uncertain && s.online && s.state !== "encrypted") {
+    $("context").textContent = "Uncertain channel · " + $("context").textContent;
+  }
   $("frequency").textContent = mhz(ch.hz);
   $("scale").hidden = !ch.hz;
   for (const key of ["site","talkgroup","unit","modulation"]) $(key).textContent = ch[key] || "—";
@@ -152,8 +161,7 @@ async function refresh() {
     if (page === "admin" && s.storage) admin(s);
     if (s.dropped) warn(s.dropped + " clip(s) could not be saved this session. Check Administration.");
     if (s.saved !== lastSaved || Date.now() - lastList > 30000) {
-      if (page === "monitor" && !$("scroll").scrollTop && $("content").scrollTop < 80 &&
-          !selected && !$("calls").contains(document.activeElement) && items.length <= 50) {
+      if (page === "monitor") {
         lastSaved = s.saved;
         lastList = Date.now();
         calls(false);
@@ -180,7 +188,7 @@ function controls() {
   $("listen").setAttribute("aria-pressed", String(live));
   $("dock").hidden = !live || (page === "monitor" && $("listen").getBoundingClientRect().bottom > 0);
   const playing = selected && !audio.paused;
-  label("playback", live ? "Live" : playing ? "Recording" : "Paused", live || playing ? "good" : "");
+  label("playback", live ? "Live" : playing ? "Playing WAV" : "Paused", live || playing ? "good" : "");
   for (const row of $("calls").querySelectorAll(".call")) {
     const match = selected?.id === row.dataset.id;
     row.classList.toggle("selected", match);
@@ -234,14 +242,15 @@ function closeClip() {
   $("player").hidden = true;
   controls();
 }
-function play(call) {
+function play(call, offset = null) {
   stopLive();
   if (selected?.id !== call.id) {
     selected = call;
     audio.src = "/api/audio/" + call.id;
     $("playing").textContent = title(call) + " · " + clock.format(call.start*1000);
     $("player").hidden = false;
-  } else if (!audio.paused) return audio.pause();
+  } else if (offset === null && !audio.paused) return audio.pause();
+  if (offset !== null) audio.currentTime = offset;
   audio.play().catch(e => { if (e.name !== "AbortError") warn("Playback unavailable. Try again."); });
 }
 audio.onplay = audio.onpause = audio.onended = controls;
@@ -260,10 +269,16 @@ function details(c) {
     ["Channel",title(c)], ["System",c.system], ["Department",c.department], ["Site",c.site],
     ["Type", c.kind], ["Talkgroup",c.talkgroup], ["Unit ID",c.unit],
     ["MHz",mhz(c.hz)], ["Modulation",c.modulation],
+    ["Identity", uncertain(c) ? "Uncertain" : "Reported"],
     ["Quality", c.flags.join(", ").replaceAll("_"," ") || "No flags"]
   ].map(pair => line(...pair)));
   $("download").href = "/api/audio/" + c.id + "?download=true";
   $("details").showModal();
+  transcriptView(c);
+}
+function uncertain(c) {
+  return c.kind === "unknown" || c.flags.some(flag =>
+    ["stale_status","uncertain_channel","incomplete_identity","channel_uncertain"].includes(flag));
 }
 function row(c) {
   const el = node("article", undefined, "grid call");
@@ -276,7 +291,7 @@ function row(c) {
   playButton.append(timestamp);
   playButton.title = time(c.start);
   const channel = node("div");
-  channel.append(node("strong", title(c)), node("small", c.system || "Unknown system"));
+  channel.append(node("strong", title(c)), node("small", uncertain(c) ? "Uncertain channel" : c.system || "Unknown system", uncertain(c) ? "warn" : ""));
   if (c.flags.length) {
     const flag = node("span", " ⚠", "warn");
     flag.title = c.flags.join(", ").replaceAll("_", " ");
@@ -301,85 +316,6 @@ function row(c) {
   el.append(playButton, channel, identity, node("time", lengthText(c.duration)), actions);
   return el;
 }
-let filters = {}, starred = false, items = [], revision = 0;
-async function calls(reset, more=false) {
-  const version = ++revision;
-  const params = new URLSearchParams(filters);
-  if (starred) params.set("bookmarked","true");
-  if (more) params.set("offset",items.length);
-  const tags = Object.entries(filters).map(([key,val]) => {
-    if (["start","end"].includes(key) && /^\d+$/.test(val)) val = time(Number(val));
-    return key + " " + val;
-  });
-  $("applied").hidden = !tags.length;
-  const clear = button("Clear filters","x", clearFilters);
-  clear.append(tags.join(" · "));
-  $("applied").replaceChildren(clear);
-  $("stars").setAttribute("aria-pressed", String(starred));
-  try {
-    const result = await request("calls?" + params);
-    if (revision !== version) return;
-    const unique = more ? result.filter(c => !items.some(item => item.id === c.id)) : result;
-    if (!more) { items = []; $("calls").replaceChildren(); }
-    items.push(...unique);
-    $("calls").append(...unique.map(row));
-    if (!items.length) $("calls").append(node("p","No matching recordings.", "empty"));
-    $("more").hidden = result.length < 50;
-    if (reset) $("scroll").scrollTop = 0;
-    controls();
-  } catch (error) {
-    if (version !== revision) return;
-    if (!more) {
-      $("calls").replaceChildren(node("p", error.message === "422" ?
-        "Check your filters. For a repeated Chicago hour, choose a time in History." :
-        "Could not load recordings.", "empty"));
-      $("more").hidden = true;
-    }
-  }
-}
-function clearFilters() {
-  filters = {};
-  $("query").reset();
-  $("filters").close();
-  calls(true);
-}
-$("more").onclick = () => calls(false, true);
-$("clearFilters").onclick = clearFilters;
-$("stars").onclick = () => { starred = !starred; calls(true); };
-$("filter").onclick = () => $("filters").showModal();
-document.querySelectorAll("[data-dismiss]").forEach(b => b.onclick = () => b.closest("dialog").close());
-$("query").onsubmit = event => {
-  event.preventDefault();
-  filters = {};
-  for (const [key, value] of new FormData(event.target)) {
-    if (!value.trim()) continue;
-    if (key === "mhz") filters.hz = Math.round(Number(value) * 1e6);
-    else filters[key] = value.trim();
-  }
-  $("filters").close();
-  calls(true);
-};
-async function historyView() {
-  try {
-    const groups = await request("history");
-    $("groups").replaceChildren(...groups.map(g => {
-      const el = node("button");
-      el.append(node("span", time(g.start)), node("strong", title(g) + (g.system ? " · " + g.system : "")),
-        node("span", g.count + (g.count === 1 ? " call" : " calls") + " · " + lengthText(g.seconds)), icon("arrow"));
-      el.onclick = () => {
-        filters = {start:g.start, end:g.start + 3600};
-        for (const field of ["system","name","talkgroup","hz","kind"]) if (g[field]) filters[field] = g[field];
-        $("query").reset();
-        starred = false;
-        show("monitor");
-        $("scroll").scrollTop = 0;
-        $("calls").scrollIntoView({block:"nearest"});
-      };
-      return el;
-    }));
-    if (!groups.length) $("groups").append(node("p","No calls in this period."));
-  } catch { warn("History unavailable."); }
-}
 function admin(s) {
   const disk = s.storage;
   const size = n => (n / 1048576).toLocaleString("en-US", {maximumFractionDigits:1}) + " MiB";
@@ -394,11 +330,14 @@ function admin(s) {
     section("Receiver", [
       ["Source",s.mode === "demo" ? "Simulator" : "SDS200"], ["Uptime", Math.floor(s.uptime/3600)+"h "+Math.floor(s.uptime/60)%60+"m "+s.uptime%60+"s"],
       ["Last audio",time(s.last_audio)], ["Last status",time(s.last_status)], ["Packet gaps",s.gaps],
-      ["Invalid status",s.invalid], ["Reconnects",s.reconnects], ["Pre-roll",s.pre+" s"], ["End delay",s.delay+" s"]
+      ["Status data",s.status_fresh ? "Fresh" : "Unavailable or stale"],
+      ["Capture",s.capturing ? "Recording" : "Waiting"], ["Invalid status",s.invalid], ["Reconnects",s.reconnects], ["Pre-roll",s.pre+" s"], ["End delay",s.delay+" s"]
     ]),
     section("Storage & retention", [
       ["Recorder",disk.limited ? "Storage limit" : $("recording").textContent], ["Archived calls",disk.count],
       ["Used / budget", size(disk.used) + " / " + size(disk.budget)], ["Free / reserve", size(disk.free) + " / " + size(disk.reserve)],
+      ["Available for calls", size(disk.remaining)], ["Pending writes",s.pending],
+      ["Last finalized this run", time(s.last_save)], ["Write errors",s.write_errors],
       ["Unsaved this session",s.dropped], ["Damaged writes",disk.damaged],
       ["Preview age",s.days+" days"], ["Eligible (excludes bookmarks)",disk.eligible_count+" · "+size(disk.eligible_bytes)]
     ])
@@ -412,6 +351,8 @@ function show(next) {
     if (btn.dataset.page === page) btn.setAttribute("aria-current","page");
     else btn.removeAttribute("aria-current");
   });
+  if (page === "daily") dailyView();
+  if (page === "admin") processingView();
   if (page === "history") historyView();
   if (page === "monitor") calls(false);
   controls();
@@ -421,4 +362,4 @@ document.querySelectorAll("[data-page]").forEach(b => b.onclick = () => show(b.d
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 window.addEventListener("pagehide", () => { stopLive(); closeClip(); });
 setInterval(refresh, 750);
-start(false);
+window.addEventListener("DOMContentLoaded", () => start(false));

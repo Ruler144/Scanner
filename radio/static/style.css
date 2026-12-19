@@ -186,3 +186,11 @@ audio {min-width:0;width:min(40vw,500px);height:44px}
 }
 @media(prefers-reduced-motion:reduce) {* {animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 .empty {padding:16px 24px}
+#newCalls {background:#16363c;color:var(--aqua);width:100%;border-radius:0}
+.toggle {display:flex;gap:10px;align-items:center;min-height:44px}
+.toggle input {width:20px;height:20px;min-height:20px;accent-color:var(--aqua);margin:0}
+.call small.warn {color:var(--amber)}
+.status .activity {justify-content:space-between;font-size:12px;min-height:28px}
+.activity b {color:var(--ink);margin-left:4px}
+.status {padding-block:12px}
+@media (max-width:740px) {.status div {min-height:27px}}

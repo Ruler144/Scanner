@@ -7,14 +7,18 @@
   <link rel="icon" type="image/svg+xml" href="/static/mark.svg">
   <title>Relay · SDS200</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/daily.css">
+  <script defer src="/static/browse.js"></script>
   <script defer src="/static/app.js"></script>
+  <script defer src="/static/ai.js"></script>
+  <script defer src="/static/daily.js"></script>
 </head>
 <body>
   <noscript>Enable JavaScript for local audio playback and controls.</noscript>
   <section id="signin" class="card" hidden>
     <div class="brand"><svg><use href="/static/icons.svg#brand"/></svg>Relay</div>
     <h1 id="greeting">Owner sign in</h1>
-    <form id="login">
+    <form id="login" method="post" autocomplete="off">
       <input hidden readonly autocomplete="username" value="owner">
       <label id="passwordLabel">Passphrase<input type="password" autocomplete="current-password" id="password" maxlength="512"></label>
       <button class="primary" id="submitLogin">Sign in</button>
@@ -28,6 +32,7 @@
       <nav aria-label="Sections">
         <button data-page="monitor" aria-current="page"><svg><use href="/static/icons.svg#antenna"/></svg>Monitor</button>
         <button data-page="history"><svg><use href="/static/icons.svg#clock"/></svg>History</button>
+        <button data-page="daily"><svg><use href="/static/icons.svg#calendar"/></svg>Daily</button>
         <button data-page="admin"><svg><use href="/static/icons.svg#settings"/></svg>Administration</button>
       </nav>
       <span id="demo" class="badge" hidden>Simulated traffic</span>
@@ -57,8 +62,10 @@
             <button class="primary" id="listen">Listen live</button>
           </section>
           <section class="card status" aria-label="Receiver status">
+            <div><svg><use href="/static/icons.svg#antenna"/></svg>Status<strong id="fresh">Waiting</strong></div>
             <div><svg><use href="/static/icons.svg#server"/></svg>Connection<strong id="connection">Connecting</strong></div>
-            <div><svg><use href="/static/icons.svg#disc"/></svg>Recording<strong id="recording">—</strong></div>
+            <div><svg><use href="/static/icons.svg#disc"/></svg>Recorder<strong id="recording">—</strong></div>
+            <div class="activity"><span>Capture <b id="capturing">Waiting</b></span><span>Writer <b id="saving">Idle</b></span></div>
             <div><svg><use href="/static/icons.svg#speaker"/></svg>Playback<strong id="playback">Paused</strong></div>
           </section>
         </div>
@@ -69,6 +76,7 @@
             <button class="control" id="filter"><svg><use href="/static/icons.svg#filter"/></svg>Filters</button>
           </div>
           <div id="applied" hidden></div>
+          <button id="newCalls" hidden></button>
           <div class="grid legend small"><span id="zone">Start · CT</span><span>Channel</span><span>Talkgroup / MHz</span><span>Duration</span><span></span></div>
           <div id="scroll" tabindex="0" aria-label="Call list">
             <div id="calls"></div>
@@ -76,15 +84,95 @@
           </div>
         </section>
       </section>
+      <section id="daily" hidden>
+        <div class="row wrapRow">
+          <h1>AI Summary of the Day</h1>
+          <div class="toolsRow">
+            <input type="date" aria-label="Chicago date" id="reportDate" required>
+            <button id="today" class="control">Today</button>
+            <button id="yesterday" class="control">Yesterday</button>
+          </div>
+        </div>
+        <p>Chicago time · One receiver can miss other traffic while busy or offline. Counts refer to clips, not incidents.</p>
+        <div class="toolsRow">
+          <select id="scope" aria-label="Daily view"><option value="">All channels</option></select>
+          <button id="allCalls" class="control">Open recordings</button>
+          <button id="reloadDay" class="control">Update view</button>
+        </div>
+        <p id="coverage" role="status"></p>
+        <div id="dailyData" hidden>
+          <div id="metrics"></div>
+          <div class="columns">
+            <section class="card inset">
+              <h2>Activity overview</h2>
+              <dl id="dayStats"></dl>
+              <h3>By channel</h3>
+              <div id="byChannel" class="ledger"></div>
+              <details><summary>Recorded hours</summary><div id="byHour"></div></details>
+            </section>
+            <section class="card inset">
+              <div class="row"><h2>Listening summary</h2><span id="dayState" class="badge"></span></div>
+              <p id="dayHelp"></p>
+              <div class="toolsRow" id="dayActions">
+                <button class="control good" id="generate">Generate now</button>
+                <button class="control" id="fillDay">Backfill this day</button>
+                <button class="control" id="forgetDay">Remove summary</button>
+              </div>
+              <div id="timeline"></div>
+              <div class="toolsRow">
+                <button class="control" id="prevItems">Earlier</button>
+                <button class="control" id="nextItems">Later</button>
+              </div>
+              <details><summary>Transcript coverage</summary><dl id="breakdown"></dl></details>
+              <p class="fine">Unverified listening aid. Check the original audio. Never use for dispatch decisions.</p>
+            </section>
+          </div>
+        </div>
+      </section>
       <section id="history" class="card page" hidden>
         <h1>History</h1>
-        <p>Activity by Chicago hour and channel · Last 48 hours · Up to 500 groups</p>
+        <p>Activity by Chicago hour and channel · Last 48 hours · Up to 500 most recent groups</p>
         <div id="groups"></div>
       </section>
       <section id="admin" class="page" hidden>
         <h1>Administration</h1>
         <div id="stats"></div>
-        <p>Settings are read-only here. Use the local configuration file to change limits. Automatic deletion is off.</p>
+        <section id="processing" class="card inset">
+          <div class="row"><h2>Local processing</h2><button id="checkAI" class="control">Refresh</button></div>
+          <p id="aiNote" role="status"></p>
+          <div id="aiOptions" hidden>
+            <div class="columns">
+              <form id="aiConfig" method="post" autocomplete="off">
+                <div class="fields">
+                  <label>Transcription<select id="speechMode"><option value="off">Off</option><option value="demand">On demand</option><option value="selected">Selected channels or TGs</option><option value="all">All eligible recordings</option></select></label>
+                  <label>Speech model<select id="speechModel"><option>tiny.en</option><option>base.en</option></select></label>
+                  <label>Channels, comma separated<input id="channels" autocomplete="off"></label>
+                  <label>Talkgroups, comma separated<input id="tgList" autocomplete="off"></label>
+                  <label>Start hour (Chicago)<input type="number" min="0" max="23" id="idleFrom" placeholder="Any hour"></label>
+                  <label>End hour (excluded)<input type="number" min="0" max="23" id="idleUntil" placeholder="Any hour"></label>
+                </div>
+                <label class="toggle"><input id="summarize" type="checkbox">Allow local summaries</label>
+                <label class="toggle"><input id="scheduled" type="checkbox">Schedule previous Chicago day</label>
+                <input aria-label="Chicago run time" id="runAt" type="time" required>
+                <p class="fine">Automatic processing starts with new clips. Changing scope cancels unfinished jobs and clears reports. Turning summaries off also clears reports. Original WAVs and existing transcripts stay saved.</p>
+                <button class="control good">Save settings</button>
+              </form>
+              <div>
+                <dl id="jobStats"></dl>
+                <button class="control" id="pauseJobs"></button>
+                <h3>Backfill eligible recordings</h3>
+                <form id="backfill" method="post" autocomplete="off">
+                  <div class="fields">
+                    <label>First day<input type="date" required id="first"></label>
+                    <label>Last day<input type="date" required id="last"></label>
+                  </div>
+                  <button class="control">Preview backfill</button>
+                </form>
+              </div>
+            </div>
+          </div>
+        </section>
+        <p>Recording limits are read-only here. Use the local configuration file to change limits. Automatic deletion is off.</p>
         <p>Safari may suspend listening when the screen locks. Tap Listen live to reconnect. The server keeps recording independently.</p>
       </section>
     </main>
@@ -103,8 +191,10 @@
     <dialog id="filters">
       <div class="row"><h2>Filter recordings</h2><button aria-label="Close filters" data-dismiss><svg><use href="/static/icons.svg#x"/></svg></button></div>
       <p>Exact matches · Chicago time · End excluded</p>
-      <form id="query">
+      <form id="query" method="dialog">
         <div class="fields">
+          <label>Transcript phrase<input type="search" name="phrase" spellcheck="false" autocorrect="off" autocomplete="off" maxlength="120"></label>
+          <label class="toggle"><input type="checkbox" name="uncertain" value="true">Uncertain only</label>
           <label>From<input type="datetime-local" name="start"></label>
           <label>Until<input type="datetime-local" name="end"></label>
           <label>System<input name="system" maxlength="96"></label>
@@ -120,6 +210,7 @@
     <dialog id="details">
       <div class="row"><h2>Recording details</h2><button aria-label="Close details" data-dismiss><svg><use href="/static/icons.svg#x"/></svg></button></div>
       <dl id="info"></dl>
+      <section id="transcript"></section>
       <a class="primary" id="download" download><svg><use href="/static/icons.svg#download"/></svg>Download WAV</a>
     </dialog>
   </div>
