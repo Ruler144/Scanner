@@ -1,6 +1,4 @@
 """Run exactly one native engine. Never put transcript data on its command line."""
-import audioop
-import io
 import json
 import re
 import subprocess
@@ -10,18 +8,16 @@ import wave
 from pathlib import Path
 
 from radio.contract import decode, require
+from radio.pcm import WAV_HEADER, upsample_2x, wav_header
 
 
 def resample(wav: bytes, duration: float) -> bytes:
     """Little-endian 8 kHz mono to 16 kHz, preserving every original sample."""
-    with wave.open(io.BytesIO(wav), "rb") as source:
-        require(source.getparams()[:3] == (1, 2, 8000))
-        n = source.getnframes()
-        require(0 < n <= 720000 and abs(n / 8000 - duration) < 1e-6)
-        raw = source.readframes(n)
-        require(len(raw) == n * 2)
-    # One repeated endpoint supplies the final half-period for linear interpolation.
-    return audioop.ratecv(raw + raw[-2:], 2, 1, 8000, 16000, None)[0][:n * 4]
+    # The worker accepts only the recorder's exact format, without extra chunks.
+    n, partial = divmod(len(wav) - WAV_HEADER.size, 2)
+    require(not partial and 0 < n <= 720000 and abs(n / 8000 - duration) < 1e-6)
+    require(wav[:WAV_HEADER.size] == wav_header(len(wav)))
+    return upsample_2x(wav[WAV_HEADER.size:])
 
 
 def segments(raw: bytes, duration: float):
@@ -44,9 +40,12 @@ def segments(raw: bytes, duration: float):
 
 
 def select(raw, count):
-    require(len(raw) == 2 and raw[1:] == b"\n" and raw[:1] in b"XABCDEFGHIJKLMNOP")
+    require(type(count) is int and 1 <= count <= 16 and len(raw) == 2 and raw[1:] == b"\n")
+    if raw == b"X\n":
+        return []
     index = raw[0] - ord("A")
-    return [] if index >= count else [index]
+    require(0 <= index < count)
+    return [index]
 
 
 def execute(args, stdin, stdout, active):
@@ -63,12 +62,13 @@ def execute(args, stdin, stdout, active):
                 child.kill()
 
 
-def infer(job, model: Path, wav: bytes | None, active=lambda: True, binaries=Path("/usr/local/bin")):
+def infer(job, model: Path, wav: bytes | None, active=lambda: True):
+    binaries = Path("/usr/local/bin")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         if job["kind"] == "speech":
             pcm = resample(wav, job["data"])
-            if not audioop.max(pcm, 2):
+            if not any(pcm):
                 return "silent", []
             src = root / "in.wav"
             with wave.open(str(src), "wb") as out:
@@ -83,6 +83,6 @@ def infer(job, model: Path, wav: bytes | None, active=lambda: True, binaries=Pat
             quotes = {chr(65 + i): s for i, s in enumerate(job["data"])}
             prompt.write(json.dumps(quotes, ensure_ascii=False).encode() + b"\n")
             prompt.seek(0)
-            execute([binaries / "relay-select", model], prompt, reply, active)
+            execute([binaries / "relay-select", model, str(len(quotes))], prompt, reply, active)
             reply.seek(0)
             return "ok", select(reply.read(3), len(quotes))

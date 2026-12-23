@@ -102,7 +102,7 @@ class FeatureAccess(unittest.TestCase):
             ("ai/backfill", RANGE | {"confirm": True}),
             ("browse", {"filters": {"phrase": PHRASE}}),
             (self.path, {"action": "remove"}),
-            (self.path + "/edit", {"segment": 0, "text": PHRASE}),
+            (self.path + "/edit", {"segment": 0, "text": PHRASE, "revision": "a"*64}),
         ]
 
     def reject_all(self, cookie=None):
@@ -184,6 +184,36 @@ class FeatureAccess(unittest.TestCase):
         private(self.results / job.name, json.dumps(result).encode())
         self.state.jobs.tick()
 
+    def test_failed_disable_cannot_rearm_schedule_on_next_enable(self):
+        self.start()
+        self.login()
+        self.api("ai/settings", {"mode": "demand", "summary": True})
+        self.api("ai/schedule", {"enabled": True, "clock": "03:00"})
+        with patch.object(self.state.daily, "clear", side_effect=OSError(PHRASE)):
+            self.api("ai/settings", {"summary": False}, code=503)
+            self.api("ai/settings", {"summary": True}, code=503)
+            self.assertFalse(self.api("ai")["settings"]["summary"])
+        status = self.api("ai/settings", {"summary": True})
+        self.assertFalse(status["schedule"]["enabled"])
+
+    def test_storage_fault_hides_text_and_falls_back_to_factual_counts(self):
+        self.start()
+        self.login()
+        self.ready()
+        self.api("ai/settings", {"mode": "demand", "summary": True})
+        self.api(self.path, {"action": "queue"})
+        self.worker_result([SPAN])
+        revision = self.api(self.path)["revision"]
+        with patch.object(self.state.jobs, "_signature", side_effect=OSError(PHRASE)):
+            self.api(self.path, code=503)
+            self.api("browse", {"filters": {"phrase": PHRASE}}, code=503)
+            self.api(self.path + "/edit", {"segment": 0, "text": "New text", "revision": revision}, code=503)
+            view = self.api("daily", {"day": DAY})
+            self.assertTrue(view["fault"])
+            self.assertEqual((view["count"], view["items"]), (1, []))
+            self.assertNotIn(PHRASE, str(view))
+        self.assertEqual(self.api(self.path)["segments"], [SPAN])
+
     def test_owner_search_edit_and_remove_are_scoped_and_preserve_wav(self):
         self.start()
         self.login()
@@ -197,7 +227,7 @@ class FeatureAccess(unittest.TestCase):
         preview = self.api("ai/backfill", RANGE)
         self.assertGreater(preview["estimate"], len(original))
         self.assertEqual(preview["queued"], 0)
-        self.assertEqual(self.api("ai/backfill", RANGE | {"confirm": True})["queued"], 1)
+        self.assertEqual(self.api("ai/backfill", RANGE | {"confirm": True, "approval": preview["approval"]})["queued"], 1)
         self.assertEqual(self.api(self.path, {"action": "cancel"})["state"], "skipped")
         self.assertEqual(self.api(self.path, {"action": "queue"})["state"], "pending")
         self.worker_result([SPAN])
@@ -213,7 +243,7 @@ class FeatureAccess(unittest.TestCase):
             self.assertEqual(self.api("browse", {"filters": filters | change})["items"], [])
         self.login()
         self.api("browse", {"filters": filters, "cursor": match["cursor"]}, 422)
-        corrected = {"segment": 0, "text": "Request assistance"}
+        corrected = {"revision": self.api(self.path)["revision"], "segment": 0, "text": "Request assistance"}
         edited = self.api(self.path + "/edit", corrected)
         self.assertEqual(edited["original"], [SPAN])
         self.assertEqual(edited["edits"][0]["version"], 1)
@@ -236,7 +266,8 @@ class FeatureAccess(unittest.TestCase):
         self.assertEqual(self.api(self.path)["state"], "usable")
         self.assertTrue(self.api(self.path, {"action": "remove"})["removed"])
         self.assertEqual(self.api("browse", {"filters": filters})["items"], [])
-        self.assertEqual(self.api("ai/backfill", RANGE | {"confirm": True})["queued"], 0)
+        preview = self.api("ai/backfill", RANGE)
+        self.assertEqual(self.api("ai/backfill", RANGE | {"confirm": True, "approval": preview["approval"]})["queued"], 0)
         self.assertEqual(self.api(self.download), original)
 
     def capture(self):

@@ -73,7 +73,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(contract.parse_result(result(original, data=[1]), original)["data"], [1])
         for change in (dict(token="c" * 32), dict(mode="hardware"), dict(model="tiny.en"),
                        dict(source="2026-10-31"), dict(sha256="d" * 64), dict(revision="f" * 64),
-                       dict(data=[2]), dict(data=[0, 0]), dict(data=[False]), dict(data=["claim"]),
+                       dict(data=[2]), dict(data=[0, 1]), dict(data=[0, 0]), dict(data=[False]), dict(data=["claim"]),
                        dict(data=[-1]), dict(data=[0], status="error"), dict(url="https://invalid")):
             with self.assertRaises(ValueError):
                 contract.parse_result(result(original, **change), original)
@@ -81,7 +81,8 @@ class Contract(unittest.TestCase):
     def test_one_letter_selector_and_whisper_timestamps(self):
         self.assertEqual(infer.select(b"B\n", 2), [1])
         self.assertEqual(infer.select(b"X\n", 2), [])
-        for forged in (b"-1", b"A+1", b"a\n", b"LLM COMMAND"):
+        self.assertEqual(infer.select(b"P\n", 16), [15])
+        for forged in (b"-1", b"A+1", b"a\n", b"LLM COMMAND", b"C\n", b"P\n", b"@\n"):
             with self.assertRaises(ValueError):
                 infer.select(forged, 2)
         raw = encode(dict(transcription=[dict(offsets={"from": 20, "to": 610}, text="  copy  ")]))

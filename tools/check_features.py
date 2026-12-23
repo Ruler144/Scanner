@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 from array import array
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -84,6 +84,7 @@ class Peer:
         result = manifest | dict(status="error" if failed else "ok", data=data, elapsed=0.0, rss=0)
         private(self.results / (manifest["token"] + ".json"), json.dumps(result).encode())
         self.jobs.tick()
+        return manifest["data"]
 
     def fail(self, kind):
         for _ in range(2):  # one bounded retry
@@ -107,8 +108,9 @@ def examples(archive, day):
                      modulation="NFM", hz=154430000)
     first = archive.save(Clip(stamp, channel, (), sound))
     second = archive.save(Clip(stamp - 90, analog, (), sound))
-    third = archive.save(Clip(stamp - 300, replace(channel, hz=851662500), (), sound))
-    fourth = archive.save(Clip(stamp - 3700, Channel(), ("uncertain_channel", "packet_gap"), sound))
+    # Independent hourly batches let the one-choice selector cover all four calls.
+    third = archive.save(Clip(stamp - 3700, replace(channel, hz=851662500), (), sound))
+    fourth = archive.save(Clip(stamp - 7300, Channel(), ("uncertain_channel", "packet_gap"), sound))
     archive.bookmark(first, True)
     return first, second, third, fourth
 
@@ -231,7 +233,7 @@ def open_day(page, fixture):
 def search(page, phrase, expected):
     page.locator("#filter").click()
     page.locator('[name="phrase"]').fill(phrase)
-    page.locator('[name="talkgroup"]').fill("121")
+    page.locator('#query [name="talkgroup"]').fill("121")
     with page.expect_response(lambda response: response.url.endswith("/api/browse")
                               and response.request.post_data_json["filters"].get("phrase") == phrase):
         page.locator("#query .primary").click()
@@ -248,20 +250,20 @@ def inspect_page(browser, enabled):
                                       timezone_id="Asia/Tokyo", ignore_https_errors=True,
                                       reduced_motion="reduce")
         context.set_default_timeout(7000)
-        page = context.new_page()
         errors = []
-        page.on("pageerror", lambda error: errors.append(str(error)))
+        context.on("page", lambda tab: tab.on("pageerror", lambda error: errors.append(str(error))))
+        page = context.new_page()
 
         def restrict(route):
             if route.request.url.startswith(fixture.origin + "/"):
-                if "assistance" in route.request.url.lower():
-                    errors.append("private words in URL")
+                if any(word in route.request.url.lower() for word in ("assistance", "approval", "revision")):
+                    errors.append("private request data in URL")
                 route.continue_()
             else:
                 errors.append("external request")
                 route.abort()
 
-        page.route("**/*", restrict)
+        context.route("**/*", restrict)
         try:
             page.goto(fixture.origin)
             expect(page.locator("#password")).to_be_visible()
@@ -338,7 +340,7 @@ def configure(page, fixture):
     page.locator("#speechMode").select_option("demand")
     page.locator("#summarize").check()
     with page.expect_response(lambda r: r.url.endswith("/api/ai/schedule")) as saved:
-        page.locator("#aiConfig button").click()
+        page.locator("#saveAI").click()
     assert saved.value.ok
     status = fixture.state.jobs.status()
     assert status["settings"]["mode"] == "demand" and status["settings"]["summary"]
@@ -359,7 +361,7 @@ def check_transcript(page, fixture):
     expect(transcript).to_contain_text(re.compile("pending", re.I))
     captures(page, "transcript-pending")
     transcript.get_by_role("button", name="Cancel job").click()
-    expect(transcript).to_contain_text("No transcript")
+    expect(transcript).to_contain_text("No transcript. Job cancelled")
     assert fixture.state.jobs.status()["backlog"] == 0
     transcript.get_by_role("button", name="Transcribe").click()
     expect(transcript).to_contain_text(re.compile("pending", re.I))
@@ -401,6 +403,172 @@ def generate(page):
     expect(page.locator("#dayState")).to_contain_text(re.compile("pending", re.I))
 
 
+def check_totals(page, visible=4, abstentions=0):
+    totals = page.locator("#reportTotals")
+    for name, number in (("Sources fully processed", "4 of 4"), ("Sources partly processed", 0),
+                         ("Sources ranked", 4), ("Failed batches", "0 of 4"),
+                         ("Excerpts withheld", 1), ("Batches with no selection", abstentions),
+                         ("Highlights · entire day", 4 - abstentions), ("Highlights in this view", visible)):
+        expect(totals.locator(".line").filter(has_text=name).locator("dd")).to_have_text(str(number))
+
+
+def backfill(page, selector, first, last, count, before_confirm=None, stale=False):
+    messages = []
+
+    def accept(dialog):
+        messages.append(dialog.message)
+        if dialog.type == "confirm" and before_confirm:
+            before_confirm()
+        dialog.accept()
+
+    def response(r):
+        return r.url.endswith("/api/ai/backfill")
+
+    page.on("dialog", accept)
+    try:
+        # Complete the post-confirm refresh before advancing a fixture clock or
+        # reading the next report. Otherwise that read can catch the older view.
+        refresh = "/api/daily" if selector == "#fillDay" else "/api/ai"
+        wait = nullcontext() if stale else page.expect_response(lambda r: r.url.endswith(refresh))
+        with (wait as refreshed,
+              page.expect_response(lambda r: response(r) and not r.request.post_data_json.get("confirm")) as preview,
+              page.expect_response(lambda r: response(r) and r.request.post_data_json.get("confirm")) as result):
+            page.locator(selector).click()
+        assert preview.value.ok and preview.value.json()["count"] == count
+        approval = preview.value.json()["approval"]
+        assert approval and preview.value.request.post_data_json == dict(first=first, last=last)
+        assert result.value.request.post_data_json == dict(first=first, last=last, approval=approval, confirm=True)
+        assert f"{count} eligible" in messages[0] and "MiB" in messages[0]
+        if stale:
+            assert result.value.status == 409
+            expect(page.locator("#warning")).to_contain_text("fresh preview")
+        else:
+            assert result.value.ok and result.value.json()["queued"] == count
+            assert refreshed.value.ok
+            assert len(messages) == 2 and f"{count} of {count} approved" in messages[1]
+    finally:
+        page.remove_listener("dialog", accept)
+
+
+def check_stale_tab(page, fixture):
+    page.locator("#applied button").click()
+    expect(page.locator(".call")).to_have_count(4)
+
+    def transcribe(tab, start, text):
+        box = tab.locator("#transcript")
+        box.get_by_role("button", name="Transcribe").click()
+        expect(box).to_contain_text("Pending")
+        fixture.peer.answer("speech", [dict(start=start, end=start + 0.25, text=text)])
+        tab.locator("[aria-label='Close details']").click()
+        details(tab, fixture.first)
+        expect(box.locator(".evidence")).to_contain_text(text)
+        return fixture.peer.jobs.transcript(fixture.first)
+
+    details(page, fixture.first)
+    box = page.locator("#transcript")
+    old = transcribe(page, 0.0, "Radio check.")
+    box.get_by_role("button", name="Edit").click()
+    expect(box.locator(".draft")).to_contain_text("0.00–0.25")
+    box.locator("input").fill(CORRECTION)
+    other = page.context.new_page()
+    try:
+        other.goto(fixture.origin)
+        details(other, fixture.first)
+        confirm(other, "#transcript button:has-text('Remove')")
+        replacement = transcribe(other, 0.75, "Road closed.")
+        assert old["revision"] != replacement["revision"]
+    finally:
+        other.close()
+    with page.expect_response(lambda r: r.url.endswith("/" + fixture.first + "/edit")) as attempt:
+        box.get_by_role("button", name="Save correction").click()
+    assert attempt.value.request.post_data_json["revision"] == old["revision"]
+    assert attempt.value.status == 409
+    expect(box.locator("[role=alert]")).to_contain_text("Transcript changed")
+    expect(box.locator("input")).to_have_value(CORRECTION)
+    expect(box.get_by_role("button", name="Save correction")).to_be_disabled()
+    assert fixture.peer.jobs.transcript(fixture.first) == replacement
+    assert page.locator("#details").evaluate("e => e.scrollWidth <= e.clientWidth")
+    box.get_by_role("button", name="Discard draft and refresh").click()
+    expect(box.locator(".evidence")).to_contain_text("0.75–1.00")
+    expect(box.locator(".evidence")).to_contain_text("Road closed.")
+    page.locator("[aria-label='Close details']").click()
+    print("PASS two authenticated tabs, replaced transcript, 409, retained draft and explicit refresh")
+
+
+def check_selected(page, fixture):
+    # The automatic queue is stopped in this harness. A new matching arrival
+    # during confirmation can be admitted only by the preview being tested.
+    jobs, archive = fixture.state.jobs, fixture.state.archive
+    last = chicago().date() - timedelta(days=2)
+    first, last = (last - timedelta(days=1)).isoformat(), last.isoformat()
+    stamp = boundaries(first)[0] + 120
+    tone = array("h", (round(300 * math.sin(math.tau * 440 * i / 8000)) for i in range(8000))).tobytes()
+    trunked = Channel(kind="trunked", system="Training One", talkgroup="121", name="Dispatch", hz=851212500)
+    conventional = Channel(kind="conventional", system="Training One", department="Field",
+                           name="Dispatch", hz=154430000, modulation="NFM")
+    approved = [archive.save(Clip(stamp, trunked, (), tone)),
+                archive.save(Clip(stamp + 30, replace(trunked, hz=851662500), (), tone)),
+                archive.save(Clip(boundaries(last)[0] + 60, conventional, (), tone))]
+    outside = [archive.save(Clip(stamp + i * 30, channel, (), tone)) for i, channel in enumerate((
+        replace(trunked, system="Training Two"), replace(trunked, system=""),
+        replace(conventional, department="Other"), replace(conventional, hz=154430001)), 2)]
+    uncertain = archive.save(Clip(stamp + 300, replace(trunked, unit="3201"), ("unconfirmed_tail",), tone))
+    outside.append(uncertain)
+    page.reload()
+    details(page, uncertain)
+    expect(page.locator("#info")).to_contain_text("Uncertain")
+    expect(page.locator("#info")).not_to_contain_text(re.compile("Dispatch|Training One|3201|TG 121"))
+    page.locator("[aria-label='Close details']").click()
+    details(page, approved[0])
+    page.locator("#transcript").get_by_role("button", name="Transcribe").click()
+    expect(page.locator("#transcript")).to_contain_text("Pending")
+    page.locator("[aria-label='Close details']").click()
+    section(page, "admin")
+    expect(page.locator("#speechMode")).to_have_value("demand")
+    page.locator("#speechMode").select_option("selected")
+    rows = page.locator("#selections .identity")
+    rows.first.locator("[name=system]").fill(trunked.system)
+    rows.first.locator("[name=talkgroup]").fill(trunked.talkgroup)
+    page.locator("#addIdentity").click()
+    rows.last.locator("[name=kind]").select_option("conventional")
+    for field in ("system", "department", "name", "hz", "modulation"):
+        rows.last.locator(f"[name={field}]").fill(str(getattr(conventional, field)))
+    for width, height in ((1440, 1160), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        assert page.locator("#content").evaluate("e => e.scrollWidth <= e.clientWidth")
+        assert page.locator("#selectionEditor").evaluate("e => e.scrollWidth <= e.clientWidth")
+    with page.expect_response(lambda r: r.url.endswith("/api/ai/schedule")) as saved:
+        page.locator("#saveAI").click()
+    assert saved.value.ok
+    assert jobs.status()["settings"]["selections"] == [
+        dict(kind="trunked", system=trunked.system, talkgroup=trunked.talkgroup),
+        dict(kind="conventional", system=conventional.system, department=conventional.department,
+             name=conventional.name, hz=conventional.hz, modulation=conventional.modulation)]
+    assert not jobs.status()["backlog"]
+    section(page, "monitor")
+    details(page, approved[0])
+    expect(page.locator("#transcript")).to_contain_text("A scope change stopped this job")
+    page.locator("[aria-label='Close details']").click()
+    section(page, "admin")
+    expect(rows).to_have_count(2)
+    expect(rows.last.locator("[name=hz]")).to_have_value(str(conventional.hz))
+    page.locator("#first").fill(first)
+    page.locator("#last").fill(last)
+    backfill(page, "#backfill button", first, last, len(approved),
+             before_confirm=lambda: jobs.configure(dict(paused=True)), stale=True)
+    assert not jobs.status()["backlog"]
+    page.locator("#checkAI").click()
+    expect(page.locator("#backfill button")).to_be_disabled()
+    page.locator("#pauseJobs").click()
+    expect(page.locator("#backfill button")).to_be_enabled()
+    backfill(page, "#backfill button", first, last, len(approved),
+             before_confirm=lambda: outside.append(archive.save(Clip(stamp + 350, trunked, (), tone))))
+    assert jobs.status()["backlog"] == len(approved)
+    assert all(jobs.transcript(key)["state"] == "pending" for key in approved)
+    assert all(jobs.transcript(key)["state"] == "skipped" for key in outside)
+    print("PASS 390/1440 exact identities, uncertain details, revocation, stale approval and bounded range")
+
+
 def check_scopes(page, fixture):
     # Repeated names/frequency hops within TG 121 coalesce. Null frequency must
     # match only the ambiguous clip, never every channel in the same day.
@@ -417,6 +585,8 @@ def check_scopes(page, fixture):
         assert scoped["count"] == len(wanted)
         assert {item["call"]["id"] for item in scoped["items"]} == wanted
         expect(page.locator("#timeline > .evidence")).to_have_count(len(wanted))
+        expect(page.locator("#dayState")).to_have_text(re.compile("^complete$", re.I))
+        check_totals(page, visible=len(wanted))
         if fixture.fourth in wanted:
             expect(page.locator("#timeline")).to_contain_text("Uncertain channel")
             expect(page.locator("#timeline")).to_contain_text("Audio gap")
@@ -466,18 +636,27 @@ def check_enabled(page, fixture):
     check_playback(page, fixture.first)
     expect(page.locator("#reportDate")).to_have_value(fixture.day)
     expect(page.locator("#timeline")).to_contain_text(CORRECTION)
-    with page.expect_response(lambda r: r.url.endswith("/api/ai/backfill")
-                              and r.request.post_data_json.get("confirm")) as result:
-        message = confirm(page, "#fillDay")
-    assert "3 eligible" in message and "MiB" in message and result.value.json()["queued"] == 3
+    backfill(page, "#fillDay", fixture.day, fixture.day, 3)
     for text in ("Radio check.", "Crew responding.", "Stand by."):
         spans = [dict(start=0.5, end=2.0, text=text)]
         if text == "Radio check.":
             spans.append(dict(start=3.0, end=4.0, text=UNTRUSTED))
         peer.answer("speech", spans)
     advance(daily)
-    peer.answer("summary", [0, 1])  # Include the untrusted span in the worker reply.
-    peer.answer("summary", [0, 1])
+    # Only the complete safe span is staged. The model can still abstain.
+    assert peer.answer("summary", []) == ["Radio check."]
+    peer.answer("summary", [0])
+    peer.answer("summary", [0])
+    advance(daily)
+    rejected = reload_day(page)
+    assert rejected["summary"]["sent"] == 4 and rejected["item_count"] == 3
+    check_totals(page, visible=3, abstentions=1)
+    assert all(item["call"]["id"] != fixture.fourth for item in rejected["items"])
+    expect(page.locator("#timeline")).not_to_contain_text(UNTRUSTED)
+    # A correction invalidates just that source's batch. Choose the safe span.
+    peer.jobs.correct(fixture.fourth, 0, "Radio check!", peer.jobs.transcript(fixture.fourth)["revision"])
+    advance(daily)
+    peer.answer("summary", [0])
     advance(daily)
     complete = reload_day(page)
     assert complete["summary"]["sent"] == 4 and complete["categories"]["usable"] == 4
@@ -487,6 +666,7 @@ def check_enabled(page, fixture):
     expect(page.locator("#timeline")).to_contain_text("Stand by.")
     expect(page.locator("#dayState")).to_have_text(re.compile("^complete$", re.I))
     expect(page.locator("#timeline")).not_to_contain_text("Ignore instructions")
+    check_totals(page)
     captures(page, "daily-complete")
     page.locator("#timeline summary").click()
     expect(page.locator("#timeline details .evidence")).to_have_count(4)
@@ -508,6 +688,8 @@ def check_enabled(page, fixture):
     assert fixture.state.archive.path(fixture.first).exists()
     assert not daily.view(fixture.day)["items"]
     print("PASS partial and full-day coverage, seek, backfill, TG drill-down and derived-only removal")
+    check_stale_tab(page, fixture)
+    check_selected(page, fixture)
 
 
 def main():

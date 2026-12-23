@@ -26,7 +26,8 @@ def private_db(path: Path, pages=8192):
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA secure_delete=ON")
         db.execute(f"PRAGMA max_page_count={int(pages)}")
-        if db.execute("PRAGMA user_version").fetchone()[0] not in (0, 1):
+        versions = (0, 1, 2) if path.name == "daily.sqlite3" else (0, 1)
+        if db.execute("PRAGMA user_version").fetchone()[0] not in versions:
             raise ValueError("Unsupported auxiliary database")
         with db:
             yield db
@@ -66,10 +67,8 @@ class Health:
                 """)
             if self._period is not None and now < self._last:
                 self.degraded = True
-                # Repeated wall time cannot count twice. Intervals past the
-                # rolled-back clock are no longer reliable coverage.
-                db.execute("DELETE FROM periods WHERE start>=?", (now,))
-                db.execute("UPDATE periods SET end=? WHERE end>?", (now, now))
+                # Preserve earlier evidence. A new period may overlap it,
+                # including after a restart. Reconcile at read time.
             # A crash or long scheduling gap leaves an unknown interval.
             if self._period is None or now - self._last > 35 or now < self._last:
                 self._last = now
@@ -110,22 +109,45 @@ class Health:
     def coverage(self, start, end):
         end = max(start, min(time.time(), end))
         received = offline = gaps = drops = outages = 0
+        degraded = self.degraded
         try:
             with private_db(self.path) as db:
-                for row in db.execute("""SELECT online, count(*),sum(min(end,?)-max(start,?))
-                        FROM periods WHERE start<? AND end>? AND end>start GROUP BY online""",
-                                      (end, start, end, start)):
-                    if row[0]:
-                        received = row[2]
-                    else:
-                        outages, offline = row[1], row[2]
+                # Sweep clipped endpoints, coalescing ties. Each elapsed span
+                # contributes exactly once. Conflicting observations are unknown.
+                previous = start
+                on = off = 0
+                was_offline = False
+                for moment, online, disconnected in db.execute("""
+                    WITH clipped AS (
+                        SELECT max(start, ?) AS a, min(end, ?) AS b, online
+                        FROM periods WHERE start<? AND end>? AND end>start
+                    ), changes AS (
+                        SELECT a AS t, online AS yes, 1-online AS no FROM clipped
+                        UNION ALL
+                        SELECT b, -online, online-1 FROM clipped
+                    )
+                    SELECT t, sum(yes), sum(no) FROM changes GROUP BY t ORDER BY t
+                """, (start, end, end, start)):
+                    length = moment - previous
+                    if length > 0:
+                        if on + off > 1:
+                            degraded = True
+                        if on and not off:
+                            received += length
+                        elif off and not on:
+                            offline += length
+                            outages += int(not was_offline)
+                        was_offline = bool(off and not on)
+                    previous = moment
+                    on += online
+                    off += disconnected
                 gaps, drops = db.execute("""SELECT coalesce(sum(gaps),0),coalesce(sum(drops),0)
                           FROM counts WHERE minute>=? AND minute<?""", (start, end)).fetchone()
         except (ValueError, OSError, sqlite3.Error):
             self.degraded = True
         return dict(received=received, offline=offline, outages=outages,
                     unknown=max(0, end-start-received-offline), gaps=gaps,
-                    dropped=drops, degraded=self.degraded)
+                    dropped=drops, degraded=degraded or self.degraded)
 
     def close(self):
         self.stop.set()

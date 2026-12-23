@@ -54,3 +54,15 @@ details {margin-top:12px}
 .segment .control {flex:none;white-space:nowrap}
 #details .row:first-child {box-shadow:0 -28px var(--panel)}
 #processing .line dd,#dayStats .line dd {overflow-wrap:anywhere}
+#selectionEditor,.identity {min-width:0;margin:18px 0;padding:14px;border:1px solid var(--edge);border-radius:12px}
+#selectionEditor legend {font-weight:600;padding:0 6px}
+#selectionEditor .identity {margin:10px 0;background:var(--bg)}
+.identity .fields + .fields {margin-top:12px}
+#processing .identity .control {margin:0}
+.identity .row {margin:0 0 14px}
+#processing .warn {color:var(--amber)}
+#processing .fail {color:var(--red)}
+#reportTotals {margin:12px 0 18px}
+#reportTotals .line {min-height:36px}
+#transcript .draft {padding:10px 0}
+#transcript .draft .control {margin-right:6px}

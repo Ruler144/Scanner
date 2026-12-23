@@ -133,9 +133,13 @@ def main():
         if args.mode == "hardware" and any(config.get(key) != "yes" for key in (
                 "RADIO_FIREWALL_CONFIRMED", "RADIO_CLEAR_ONLY_CONFIRMED")):
             parser.error("Confirm both hardware safety gates before starting")
+        validate_publication(args.mode, config)
         if args.ai or args.mode == "hardware":
             require_cgroups(env)
-        validate_publication(args.mode, config)
+            # Probe each service without publishing ports or starting either entry point.
+            # The real processes repeat the checks in their own cgroups on every start.
+            for role in (("radio", "worker") if args.ai else ("radio",)):
+                run("run", "--rm", "--no-deps", role, "python", "-B", "-m", "radio.limits", role)
         run("run", "--rm", "--no-deps", "radio", "python", "-B", "-m", "radio.roots")
         run("up", "-d", "--no-build", "radio")
         if args.ai:

@@ -8,7 +8,7 @@ function clearDaily() {
   $("reportDate").value = "";
   $("scope").replaceChildren(new Option("All channels",""));
   $("dailyData").hidden = true;
-  for (const id of ["metrics","timeline","byHour","byChannel","dayStats","coverage","breakdown","dayHelp"]) $(id).replaceChildren();
+  for (const id of ["metrics","timeline","byHour","byChannel","dayStats","coverage","breakdown","dayHelp","reportTotals"]) $(id).replaceChildren();
 }
 function dayScope() {
   return $("scope").value ? JSON.parse($("scope").value) : {};
@@ -77,7 +77,10 @@ function dayActivity(data, scope) {
 function daySummary(data, ai, scope) {
   const s = data.summary, c = data.categories, active = ai.enabled && ai.settings.mode !== "off";
   const capable = active && ai.settings.summary && ai.models.qwen && !ai.limited;
-  const partial = c.failed + c.pending + c.skipped > 0 || s.failed > 0;
+  // The processing state and batch counts belong to the entire request. Only
+  // the timeline, visible count and coverage breakdown follow the channel filter.
+  const day = data.full_categories;
+  const partial = day.failed + day.pending + day.skipped > 0 || s.failed > 0 || s.partial > 0;
   const status = data.stale ? "Stale · " + s.state :
     s.state === "complete" && partial ? "Partial" : s.state === "idle" ? (capable ? "Ready" : "Off") : s.state;
   label("dayState",status,"badge " + (partial || data.stale ? "warn" : ""));
@@ -86,19 +89,31 @@ function daySummary(data, ai, scope) {
   if (active && !ai.settings.summary) help.push("Summaries are off. Enable in Administration.");
   if (!c.usable) help.push("No usable transcripts in this view.");
   if (data.stale) help.push("Sources changed or a refresh is incomplete. Older selections may still appear.");
-  if (s.state !== "idle") {
-    help.push("Machine-generated selections · Entire day · " + countText(s.sent,"transcript") + " processed in successful batches. " +
-      s.failed + " of " + s.batches + (s.batches === 1 ? " batch failed." : " batches failed."));
+  const totals = $("reportTotals");
+  totals.hidden = s.state === "idle";
+  totals.replaceChildren();
+  if (!totals.hidden) {
+    help.push("Full-day processing includes privacy checks. Only eligible excerpts are ranked.");
+    totals.append(...[
+      ["Sources fully processed",s.sent + " of " + s.sources],
+      ["Sources partly processed",s.partial],
+      ["Sources ranked",s.ranked],
+      ["Failed batches",s.failed + " of " + s.batches],
+      ["Excerpts withheld for privacy or evidence",s.omitted],
+      ["Batches with no selection",s.abstentions],
+      ["Highlights · entire day",s.highlights],
+      ["Highlights in this view",data.item_count]
+    ].map(pair => line(...pair)));
     if (s.version) help.push("Last complete version " + s.version + " · " + time(s.completed) + ".");
     if (s.state === "pending") help.push("Processing in progress.");
     if (s.state === "complete" && !data.item_count) help.push("No supported excerpts to show.");
   }
-  if (active && partial) help.push("Partial transcript or summary coverage.");
+  if (active && partial) help.push("Partial transcript or summary coverage for the day.");
   if (Object.keys(scope).length) help.push("Actions below apply to the entire day within your transcription settings.");
   label("dayHelp",help.join(" "),s.failed ? "fail" : partial ? "warn" : "");
   $("generate").textContent = data.today && s.state !== "idle" ? "Refresh today" : "Generate now";
   $("generate").disabled = !capable || !data.total || s.state === "pending";
-  $("fillDay").disabled = !active || !ai.models[ai.settings.model] || ai.limited;
+  $("fillDay").disabled = !active || ai.settings.paused || !ai.models[ai.settings.model] || ai.limited;
   $("forgetDay").hidden = s.state === "idle";
   $("breakdown").replaceChildren(...[
     ["Usable",c.usable],["Silence",c.silent],["Unintelligible",c.unclear],["Pending",c.pending],

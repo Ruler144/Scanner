@@ -321,6 +321,12 @@ class Hardware:
             stop.wait(delay)
             delay = min(30, delay * 2)
 
+    def _drain(self, stream: RTPStream, sink: Sink) -> None:
+        """Finish only accepted packets. Never publish teardown audio to listeners."""
+        if not self._excluded:
+            for pcm, gap in stream.flush():
+                sink.archive_audio(pcm, gap)
+
     def _attempt(self, sink: Sink, stop: Event) -> None:
         with ExitStack() as stack:
             audio = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
@@ -338,6 +344,9 @@ class Hardware:
             # Otherwise a reordered pre-clear packet could survive in the new
             # decoder until the first explicit clearance arrives.
             stream.exclude(self._excluded)
+            # Runs on stop and on any transport failure, before run() closes
+            # the segment. An ordinary timer flush has already popped its data.
+            stack.callback(self._drain, stream, sink)
             online = False
             last = monotonic()
             keepalive = last
@@ -354,17 +363,20 @@ class Hardware:
                 if status.sock:
                     readers.append(status.sock)
                 ready = select.select(readers, [], [], 0.05)[0]
+                # A ready exclusion must win even on simultaneous control loss.
+                if status.sock in ready:
+                    xml = status.receive()
+                    if xml is not None:
+                        self._excluded = bool(sink.status(xml))
+                        stream.exclude(self._excluded)
+                if stop.is_set():
+                    break
                 if tcp in ready:
                     if not pending_until:
                         raise ProtocolError
                     if control.receive():
                         pending_until = 0.0
                         keepalive = monotonic() + control.interval
-                if status.sock in ready:
-                    xml = status.receive()
-                    if xml is not None:
-                        self._excluded = bool(sink.status(xml))
-                        stream.exclude(self._excluded)
                 frames = []
                 if audio in ready:
                     try:
@@ -376,6 +388,9 @@ class Hardware:
                 if monotonic() - last >= 0.08:
                     frames.extend(stream.flush())
                 for pcm, gap in frames:
+                    if stop.is_set():
+                        sink.archive_audio(pcm, gap)
+                        continue
                     if not online:
                         sink.connection(True)
                         online = True

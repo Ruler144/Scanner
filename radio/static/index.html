@@ -113,6 +113,7 @@
             <section class="card inset">
               <div class="row"><h2>Listening summary</h2><span id="dayState" class="badge"></span></div>
               <p id="dayHelp"></p>
+              <dl id="reportTotals" hidden></dl>
               <div class="toolsRow" id="dayActions">
                 <button class="control good" id="generate">Generate now</button>
                 <button class="control" id="fillDay">Backfill this day</button>
@@ -123,7 +124,7 @@
                 <button class="control" id="prevItems">Earlier</button>
                 <button class="control" id="nextItems">Later</button>
               </div>
-              <details><summary>Transcript coverage</summary><dl id="breakdown"></dl></details>
+              <details><summary>Transcript coverage in this view</summary><dl id="breakdown"></dl></details>
               <p class="fine">Unverified listening aid. Check the original audio. Never use for dispatch decisions.</p>
             </section>
           </div>
@@ -146,21 +147,28 @@
                 <div class="fields">
                   <label>Transcription<select id="speechMode"><option value="off">Off</option><option value="demand">On demand</option><option value="selected">Selected channels or TGs</option><option value="all">All eligible recordings</option></select></label>
                   <label>Speech model<select id="speechModel"><option>tiny.en</option><option>base.en</option></select></label>
-                  <label>Channels, comma separated<input id="channels" autocomplete="off"></label>
-                  <label>Talkgroups, comma separated<input id="tgList" autocomplete="off"></label>
                   <label>Start hour (Chicago)<input type="number" min="0" max="23" id="idleFrom" placeholder="Any hour"></label>
                   <label>End hour (excluded)<input type="number" min="0" max="23" id="idleUntil" placeholder="Any hour"></label>
                 </div>
+                <p id="scopeReview" class="warn" hidden>Previous name or talkgroup lists could include more than one system. Processing is off and paused. Review your choices, save a new mode, then resume when ready.</p>
+                <fieldset id="selectionEditor" hidden disabled>
+                  <legend>Exact selection</legend>
+                  <p>Copy each field exactly from recording details. A talkgroup follows voice frequency changes on its system. Conventional channels require every field. Uncertain channels are excluded.</p>
+                  <div id="selections"></div>
+                  <button class="control" type="button" id="addIdentity">Add another channel</button>
+                  <p id="selectionHint" class="fine" role="status"></p>
+                </fieldset>
                 <label class="toggle"><input id="summarize" type="checkbox">Allow local summaries</label>
                 <label class="toggle"><input id="scheduled" type="checkbox">Schedule previous Chicago day</label>
                 <input aria-label="Chicago run time" id="runAt" type="time" required>
-                <p class="fine">Automatic processing starts with new clips. Changing scope cancels unfinished jobs and clears reports. Turning summaries off also clears reports. Original WAVs and existing transcripts stay saved.</p>
-                <button class="control good">Save settings</button>
+                <p class="fine">Automatic processing starts with new clips. A scope change clears reports and stops unfinished jobs. Backfill can include eligible jobs stopped by a scope change. Cancelled or removed jobs stay blocked. Turning summaries off clears reports. WAVs and existing transcripts stay saved.</p>
+                <button id="saveAI" class="control good">Save settings</button>
               </form>
               <div>
                 <dl id="jobStats"></dl>
                 <button class="control" id="pauseJobs"></button>
                 <h3>Backfill eligible recordings</h3>
+                <p>Chicago dates, inclusive. Review up to 512 recordings at a time using the saved settings.</p>
                 <form id="backfill" method="post" autocomplete="off">
                   <div class="fields">
                     <label>First day<input type="date" required id="first"></label>

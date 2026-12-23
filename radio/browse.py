@@ -2,6 +2,7 @@
 import hmac
 import json
 import secrets
+import sqlite3
 import struct
 from typing import Literal
 
@@ -110,7 +111,10 @@ def attach(app: FastAPI, instant) -> None:
             rows = archive.search(**params, anchor=anchor, limit=limit)
             matches = rows
             if phrase and rows:
-                ids = matching(phrase, [r["id"] for r in rows])
+                try:
+                    ids = matching(phrase, [r["id"] for r in rows])
+                except (OSError, sqlite3.Error):
+                    raise HTTPException(503, "Transcript search temporarily unavailable") from None
                 matches = [row for row in rows if row["id"] in ids]
             if body.check:
                 arrivals += len(matches)

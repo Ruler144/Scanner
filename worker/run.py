@@ -9,6 +9,7 @@ from pathlib import Path
 
 from radio.contract import parse_job, parse_result, require
 from radio.jobfiles import Exchange, MAX_WAV, publish, read
+from radio.limits import LimitError, require_limits
 from .infer import infer
 from .weights import Weights
 
@@ -76,6 +77,10 @@ class Worker:
 
 
 def main():
+    try:
+        require_limits("worker")
+    except LimitError as exc:
+        raise SystemExit(str(exc)) from None
     os.umask(0o077)
     os.nice(10)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))

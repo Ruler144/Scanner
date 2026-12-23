@@ -1,5 +1,7 @@
 # Relay development checklist and evidence
 
+See the [follow-up changes and current evidence](followup.md) for work after revision 046ff1d. This page records the original review.
+
 The initial worktree was clean at ed4d76efcd2615cdf388e115075c01e892d5f422, identical to the reviewed revision. No project-specific AGENTS file. Work is local. Hardware, NAS, tailnet and media services remain untouched.
 
 ## Plan and progress
@@ -29,7 +31,7 @@ Compare the [before](before.txt) and [after](after.txt) observations from the su
 | Scrolling older calls | radio/archive.py, browse.py, web.py, static/browse.js | Stuck at 50 → all 100 original IDs exactly once after 0, 1, 49, 50, 51 and 117 arrivals | tests/test_browse.py, tools/check_browse.py | Mutable search or bookmark changes require refreshing filters |
 | Missing History values | Same browse files, static/index.html | One missing-ID group opened 3 → exact one. TG, frequency and unknown labels visible | Browser and API tests, both Chicago 01:00 hours | History still limits output to 500 groups, with warning |
 | Phone playback and privacy | radio/boundary.py, static/, web.py | Existing playback retained with new controls, source seeking and current-state indicators | Three Chromium checks and access tests | Physical iPhone, Safari suspension and hour-long return pending |
-| Python pin and OS packages | Dockerfile, docs/base-packages.md, dependencies.md | 4a68d316 → c0f2c86b, eight binary package upgrades. Unchanged 23 wheel locks | Official manifests and bytes, signed Debian index, pip check, image and rollback tests | Direct Debian advisory pages blocked. Codec migration needed before Python 3.13 |
+| Python pin and OS packages | Dockerfile, docs/base-packages.md, dependencies.md | 4a68d316 → c0f2c86b, eight binary package upgrades. Unchanged 23 wheel locks | Official manifests and bytes, signed Debian index, pip check, image and rollback tests | Direct Debian advisory pages blocked. [Codec migrated](codec.md) in follow-up, interpreter upgrade still pending |
 | Mixed roots, credentials and migration | compose*.yaml, .env.*.example, radio/roots.py, tools/deploy.py, migrate_archive.py | Shared parent → independent role markers, credentials and mounts. Stopped copy retained ID, time, WAV and bookmark | tests/test_deployment.py, tools/check_containers.py, check_restore.py | UGOS UID, ACL, backup and quota behavior pending |
 | Access, outbound paths and limits | compose*.yaml, tools/deploy.py, docs/deployment.md | Protected loopback and process filters retained. Preflight now rejects unsafe binds and missing cgroup driver | Four static and isolated runtime configurations. Strict cgroup check failed | No live hardware service. Actual firewall, DNS, Serve, Friends and media paths pending |
 | Optional worker and queue | worker/, radio/contract.py, jobs.py, jobfiles.py, compose.ai.yaml | No worker → opt-in, single-task CPU handoff, retries, recovery, cleanup and revocation | tests/test_jobs.py, test_worker.py, tools/check_pipeline.py, real no-model heartbeat | Verified weights unavailable. Inference quality, throughput and NAS RAM unknown |

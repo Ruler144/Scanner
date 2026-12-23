@@ -6,18 +6,101 @@ function clearPrivateViews() {
   transcriptRequest++;
   clearTimeout(pollTranscript);
   clearDaily();
-  for (const id of ["transcript","info","jobStats","groups"]) $(id).replaceChildren();
+  for (const id of ["transcript","info","jobStats","groups","selections","selectionHint"]) $(id).replaceChildren();
   for (const id of ["aiConfig","backfill","query"]) $(id).reset();
-  $("aiOptions").hidden = true;
+  $("aiOptions").hidden = $("scopeReview").hidden = true;
+  $("selectionEditor").hidden = $("selectionEditor").disabled = true;
   $("download").removeAttribute("href");
 }
 function aiMessage(a) {
   if (a.fault) return "Local processing unavailable. Check private storage and worker setup.";
   if (!a.enabled) return "Local processing is disabled. Recording and activity counts work offline.";
+  if (a.settings.review_required) return "Review your previous selection in Administration before processing.";
   if (a.error) return a.error;
   if (a.settings.mode === "off") return "Transcription is off. Select a mode to opt in.";
   return a.settings.paused ? "Processing paused." : "Local processing enabled. Check machine-generated text against the audio.";
 }
+// Lists of bare names and TG IDs can silently cover multiple systems. Keep
+// each exact identity together and send only the fields for its own type.
+function selectionCount() {
+  const rows = [...$("selections").children];
+  rows.forEach((row, i) => {
+    row.querySelector("strong").textContent = "Channel " + (i+1);
+    row.querySelector("button").setAttribute("aria-label","Remove channel " + (i+1));
+  });
+  $("addIdentity").disabled = rows.length >= 32;
+  label("selectionHint",rows.length + " of 32 channels. Save settings to apply this list.","fine");
+}
+function addIdentity(item = {}) {
+  const row = node("div",undefined,"identity");
+  const header = node("div",undefined,"row");
+  header.append(node("strong"),control("Remove",() => {
+    row.remove();
+    selectionCount();
+    $("addIdentity").focus();
+  }));
+  const common = node("div",undefined,"fields");
+  const kind = node("select");
+  kind.name = "kind";
+  kind.append(new Option("Talkgroup","trunked"),new Option("Conventional","conventional"));
+  kind.value = item.kind || "trunked";
+  const type = node("label","Type");
+  type.append(kind);
+  common.append(type);
+  function field(name,caption) {
+    const label = node("label",caption), input = node("input");
+    input.name = name;
+    input.value = item[name] ?? "";
+    input.required = true;
+    input.spellcheck = false;
+    input.setAttribute("autocorrect","off");
+    input.setAttribute("autocapitalize","none");
+    input.maxLength = 64;
+    if (name === "talkgroup" || name === "hz") {
+      input.inputMode = "numeric";
+      input.maxLength = name === "hz" ? 10 : 9;
+      input.pattern = name === "hz" ? "[1-9][0-9]{0,9}" : "[0-9]{1,9}";
+    }
+    label.append(input);
+    return label;
+  }
+  common.append(field("system","System"));
+  const trunked = node("div",undefined,"fields");
+  trunked.append(field("talkgroup","Talkgroup ID"));
+  const conventional = node("div",undefined,"fields");
+  conventional.append(field("department","Department"),field("name","Channel name"),
+    field("hz","Frequency in Hz"),field("modulation","Modulation"));
+  function chooseType() {
+    trunked.hidden = kind.value !== "trunked";
+    conventional.hidden = !trunked.hidden;
+    for (const group of [trunked,conventional]) {
+      for (const input of group.querySelectorAll("input")) input.disabled = group.hidden;
+    }
+  }
+  kind.onchange = chooseType;
+  chooseType();
+  row.append(header,common,trunked,conventional);
+  $("selections").append(row);
+  selectionCount();
+  return kind;
+}
+function chooseMode() {
+  const inactive = $("speechMode").value !== "selected";
+  $("selectionEditor").hidden = $("selectionEditor").disabled = inactive;
+  if (!inactive && !$("selections").childElementCount) addIdentity();
+}
+$("speechMode").onchange = chooseMode;
+$("addIdentity").onclick = () => addIdentity().focus();
+function identities() {
+  return [...$("selections").children].map(row => {
+    const identity = {};
+    for (const field of row.querySelectorAll("input:enabled,select:enabled")) {
+      identity[field.name] = field.name === "hz" ? Number(field.value) : field.value;
+    }
+    return identity;
+  });
+}
+
 async function processingView() {
   const version = ++processingRequest;
   try {
@@ -29,14 +112,17 @@ async function processingView() {
     const s = a.settings;
     $("speechMode").value = s.mode;
     $("speechModel").value = s.model;
-    $("channels").value = s.channels.join(", ");
-    $("tgList").value = s.talkgroups.join(", ");
+    $("selections").replaceChildren();
+    s.selections.forEach(addIdentity);
+    chooseMode();
+    $("scopeReview").hidden = !s.review_required;
     $("idleFrom").value = s.idle_start < 0 ? "" : s.idle_start;
     $("idleUntil").value = s.idle_end < 0 ? "" : s.idle_end;
     $("summarize").checked = s.summary;
     $("scheduled").checked = a.schedule.enabled;
     $("runAt").value = a.schedule.clock;
     $("pauseJobs").textContent = s.paused ? "Resume processing" : "Pause processing";
+    $("pauseJobs").disabled = !!s.review_required;
     $("pauseJobs").onclick = () => saveProcessing({paused:!s.paused});
     $("jobStats").replaceChildren(...[
       ["Verified files",Object.keys(a.models).join(", ") || "None"],
@@ -51,7 +137,7 @@ async function processingView() {
       $(id).max = a.today;
       if (!$(id).value) $(id).value = a.today;
     }
-    $("backfill").querySelector("button").disabled = s.mode === "off" || !a.models[s.model] || a.limited;
+    $("backfill").querySelector("button").disabled = s.mode === "off" || s.paused || !a.models[s.model] || a.limited;
   } catch {
     label("aiNote","Cannot read local settings. Check private storage and refresh.","fail");
   }
@@ -70,31 +156,54 @@ async function saveProcessing(settings, schedule) {
 $("checkAI").onclick = processingView;
 $("aiConfig").onsubmit = event => {
   event.preventDefault();
-  const list = id => $(id).value.split(",").map(v => v.trim()).filter(Boolean);
   const hour = id => $(id).value === "" ? -1 : Number($(id).value);
   const mode = $("speechMode").value, summary = $("summarize").checked;
   if ((summary && mode === "off") || ($("scheduled").checked && !summary)) {
     label("aiNote","Choose a transcription mode for summaries. Scheduling also requires Allow local summaries.","warn");
     return;
   }
-  saveProcessing({mode, summary, model:$("speechModel").value, channels:list("channels"),
-    talkgroups:list("tgList"), idle_start:hour("idleFrom"), idle_end:hour("idleUntil")},
-    {enabled:$("scheduled").checked,clock:$("runAt").value});
+  const settings = {mode, summary, model:$("speechModel").value,
+    idle_start:hour("idleFrom"), idle_end:hour("idleUntil")};
+  if (mode === "selected") {
+    settings.selections = identities();
+    const invalid = settings.selections.some(identity =>
+      Object.values(identity).some(v => typeof v === "string" && (!v.trim() || v !== v.trim())) ||
+      identity.hz > 2000000000);
+    const unique = new Set(settings.selections.map(v => JSON.stringify(v)));
+    if (invalid || !unique.size || unique.size !== settings.selections.length) {
+      label("selectionHint","Add at least one complete, unique channel. Check spacing and use a frequency up to 2000000000 Hz.","warn");
+      return;
+    }
+    if (new TextEncoder().encode(JSON.stringify(settings)).length > 4096) {
+      label("selectionHint","This list exceeds the 4 KiB request limit. Remove some entries before saving.","warn");
+      return;
+    }
+  }
+  saveProcessing(settings,{enabled:$("scheduled").checked,clock:$("runAt").value});
 };
 async function previewBackfill(first, last) {
+  const session = csrf;
   try {
-    const session = csrf;
     const preview = await request("ai/backfill", {first,last});
     if (!csrf || csrf !== session) return;
     if (!preview.count) return window.alert("No new eligible recordings for the selected dates and settings.");
+    if (!preview.approval) return window.alert("Cannot confirm these recordings. Request a fresh preview.");
     if (!window.confirm("Queue up to " + preview.count + " eligible recordings for " + first + " through " + last +
-        "? Estimated work space " + bytes(preview.estimate) + ". Queue and storage limits apply.")) return;
-    const result = await request("ai/backfill", {first,last,confirm:true});
+        " (Chicago)? Estimated work space " + bytes(preview.estimate) + ". Only recordings in this preview can be queued." +
+        (preview.more ? " Preview again for additional recordings." : ""))) return;
+    const result = await request("ai/backfill", {first,last,confirm:true,approval:preview.approval});
     if (!csrf || csrf !== session) return;
-    window.alert(result.queued + " of " + result.count + " eligible recordings queued. Preview again after processing if needed.");
+    const partial = result.queued < preview.count;
+    window.alert(result.queued + " of " + preview.count + " approved recordings queued." +
+      (partial ? " Some were no longer eligible or exceeded queue or storage limits." : "") +
+      (partial || preview.more ? " Preview again to review remaining recordings." : ""));
     if (page === "daily") dailyView();
     if (page === "admin") processingView();
-  } catch { warn("Could not finish backfill. Check your dates, processing mode and available storage."); }
+  } catch (error) {
+    if (!csrf || csrf !== session) return;
+    warn(error.message === "409" ? "This preview expired or changed. Request a fresh preview before confirming." :
+      "Could not finish backfill. Check your dates, processing mode and available storage.");
+  }
 }
 $("backfill").onsubmit = event => {
   event.preventDefault();
@@ -118,9 +227,13 @@ function evidence(call, offset, caption, text) {
   };
   return btn;
 }
-function correction(call, span, index, row) {
+function correction(call, span, index, row, revision) {
+  // Keep the draft in this open dialog only. A competing edit or a replacement
+  // transcript must never retarget it, even if the segment number is unchanged.
+  for (const button of $("transcript").querySelectorAll("button")) button.disabled = true;
   const form = node("form"), input = node("input");
   form.method = "post";
+  form.className = "draft";
   form.autocomplete = "off";
   input.value = span.text;
   input.spellcheck = false;
@@ -128,13 +241,28 @@ function correction(call, span, index, row) {
   input.setAttribute("aria-label","Correct transcript segment");
   input.required = true;
   input.maxLength = 2048;
-  form.append(input,node("button","Save correction","control good"),control("Cancel",() => transcriptView(call)));
+  const save = node("button","Save correction","control good");
+  const cancel = control("Cancel",() => transcriptView(call));
+  const notice = node("p",undefined,"fail");
+  notice.setAttribute("role","alert");
+  form.append(node("small","Draft · " + span.start.toFixed(2) + "–" + span.end.toFixed(2) + " s"),
+    input,save,cancel,notice);
   form.onsubmit = async event => {
     event.preventDefault();
+    if (save.disabled) return;
+    save.disabled = cancel.disabled = input.readOnly = true;
     try {
-      await request("transcript/" + call.id + "/edit", {segment:index,text:input.value});
+      await request("transcript/" + call.id + "/edit", {segment:index,text:input.value,revision});
       if (form.isConnected) transcriptView(call);
-    } catch { form.append(node("p","Correction rejected. Check the text and storage.","fail")); }
+    } catch (error) {
+      if (!form.isConnected) return;
+      cancel.disabled = input.readOnly = false;
+      cancel.textContent = "Discard draft and refresh";
+      notice.textContent = error.message === "409" ?
+        "Transcript changed. Your draft was not saved. Copy it before refreshing, then check the recording and timing." :
+        "Could not confirm the correction. Copy your draft and refresh to check the edit history.";
+      input.focus();
+    }
   };
   row.replaceWith(form);
   input.focus();
@@ -157,11 +285,17 @@ async function transcriptView(c) {
     const tr = await request(path);
     if (!active()) return;
     const s = a.settings;
+    const reasons = {
+      cancelled:"No transcript. Job cancelled. Only a new per-call request can requeue it.",
+      revoked:"A scope change stopped this job. An approved backfill can include it if still eligible.",
+      legacy:"Previous skip reason unknown. Only a new per-call request can requeue this job.",
+      unverified:"Source changed before verification. Review the audio before requeueing."
+    };
     const messages = {
       usable:"Machine-generated · Unverified. Check the original audio.",
       silent:"Silence detected.", unclear:"Speech unintelligible.", unintelligible:"Speech unintelligible.",
       pending:"Pending local transcription.", failed:"Transcription failed.",
-      skipped:tr.removed ? "Transcript removed. Automatic processing blocked." : "No transcript."
+      skipped:tr.removed ? "Transcript removed. Automatic processing blocked." : reasons[tr.reason] || "No transcript."
     };
     box.append(node("p",messages[tr.state],tr.state === "failed" ? "fail" : ""));
     if (tr.model) box.append(node("p",a.engine.split("+")[0] + " · " + tr.model +
@@ -172,7 +306,7 @@ async function transcriptView(c) {
       const row = node("div",undefined,"segment");
       const edited = tr.edits.some(e => e.segment === i);
       row.append(evidence(c,span.start,(edited ? "Owner edit · " : "") + span.start.toFixed(2) + "–" +
-        span.end.toFixed(2) + " s",span.text),control("Edit",()=>correction(c,span,i,row)));
+        span.end.toFixed(2) + " s",span.text),control("Edit",()=>correction(c,span,i,row,tr.revision)));
       box.append(row);
     });
     if (tr.edits.length) {

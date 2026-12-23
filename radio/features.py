@@ -5,12 +5,13 @@ import sqlite3
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .browse import Channel
 from .daily import Daily, boundaries, chicago
 from .health import Health
+from .jobs import Conflict
 
 
 class Body(BaseModel):
@@ -32,16 +33,16 @@ class View(Day):
 
 
 class Backfill(Body):
-    first: str
-    last: str
+    first: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    last: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    approval: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     confirm: bool = False
 
 
 class Settings(Body):
     mode: Literal["off", "demand", "selected", "all"] | None = None
     model: Literal["tiny.en", "base.en"] | None = None
-    channels: list[str] | None = None
-    talkgroups: list[str] | None = None
+    selections: list[dict] | None = Field(default=None, max_length=32)
     summary: bool | None = None
     paused: bool | None = None
     idle_start: int | None = None
@@ -58,6 +59,7 @@ class Action(Body):
 
 
 class Edit(Body):
+    revision: str = Field(pattern="^[0-9a-f]{64}$")
     segment: int = Field(ge=0, le=511)
     text: str = Field(min_length=1, max_length=2048)
 
@@ -115,12 +117,16 @@ def services(state, directory, config):
 def validated():
     try:
         yield
+    except Conflict:
+        raise HTTPException(409, "Source or approval changed. Review again.") from None
     except KeyError:
         raise HTTPException(404, "Source unavailable") from None
     except (ValueError, OverflowError):
         raise HTTPException(422, "Check selection, capacity and input") from None
     except BlockingIOError:
         raise HTTPException(429, "Busy") from None
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "Local storage temporarily unavailable") from None
 
 
 def attach(app: FastAPI):
@@ -152,26 +158,33 @@ def attach(app: FastAPI):
                 params["summary"] = False
             if params.get("summary") and params.get("mode", require().settings["mode"]) == "off":
                 raise ValueError
-            status = require().configure(params)
-            if not status["settings"]["summary"]:
-                s.daily.clear()
+            jobs = require()
+            with jobs.lock:
+                if params.get("summary") and not jobs.settings["summary"]:
+                    # A prior failed clear must not silently re-arm an old schedule.
+                    s.daily.clear()
+                status = jobs.configure(params)
+                if not status["settings"]["summary"]:
+                    s.daily.clear()
             return info()
 
     @app.post("/api/ai/schedule")
     def schedule(body: Schedule):
         with validated():
-            if body.enabled and not require().settings["summary"]:
-                raise ValueError
-            require()
-            return s.daily.schedule(body.enabled, body.clock)
+            with require().lock:
+                if body.enabled and not require().settings["summary"]:
+                    raise ValueError
+                return s.daily.schedule(body.enabled, body.clock)
 
     @app.post("/api/ai/backfill")
-    def backfill(body: Backfill):
+    def backfill(body: Backfill, request: Request):
         with validated():
             start, end = boundaries(body.first)[0], boundaries(body.last)[1]
             if end <= start or end - start > 367 * 86400:
                 raise ValueError
-            return require().backfill(start, end, body.confirm)
+            token = request.state.token
+            return require().backfill(start, end, body.confirm, session=token,
+                                      approval=body.approval, authorized=lambda: bool(s.auth.check(token)))
 
     @app.get("/api/transcript/{key}")
     def transcript(key: str):
@@ -186,7 +199,7 @@ def attach(app: FastAPI):
     @app.post("/api/transcript/{key}/edit")
     def edit(key: str, body: Edit):
         with validated():
-            return require().correct(key, body.segment, body.text)
+            return require().correct(key, body.segment, body.text, body.revision)
 
     @app.post("/api/daily")
     def daily(body: View):
@@ -221,5 +234,4 @@ def attach(app: FastAPI):
         with validated():
             boundaries(body.day)
             require().discard_summaries(body.day)
-            s.daily.remove(body.day)
             return {"state": "removed"}

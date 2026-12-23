@@ -2,6 +2,8 @@
 !radio/__init__.py
 !radio/jobfiles.py
 !radio/contract.py
+!radio/limits.py
+!radio/pcm.py
 !worker/__init__.py
 !worker/run.py
 !worker/weights.py

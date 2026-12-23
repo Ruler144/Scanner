@@ -8,7 +8,6 @@ import secrets
 import shutil
 import sqlite3
 import stat
-import struct
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -17,24 +16,14 @@ from threading import RLock
 from time import time
 
 from .model import Clip
+from .pcm import WAV_HEADER as _HEADER, wav_header as _header
 
 
 class StorageLimit(OSError):
     """Skip this clip, keep listening and try admission on the next clip."""
 
 
-# This writer emits only canonical PCM WAV, with no tags or optional chunks.
-# Fixed offsets let restart recovery repair an unpublished, short final write.
-_HEADER = struct.Struct("<4sI4s4sIHHIIHH4sI")
-_RATE = 8000
 _MARGIN = 256 * 1024  # working space for SQLite pages and rollback journal
-
-
-def _header(size: int) -> bytes:
-    return _HEADER.pack(
-        b"RIFF", size - 8, b"WAVE", b"fmt ", 16, 1, 1,
-        _RATE, _RATE * 2, 2, 16, b"data", size - _HEADER.size,
-    )
 
 
 def _private(info: os.stat_result) -> None:
@@ -87,6 +76,27 @@ _GROUP_ORDER = _HOUR + " DESC, " + ", ".join(list(_GROUP.values())[1:])
 _GROUP_COLUMNS = ", ".join(f"{expr} AS {key}" for key, expr in _GROUP.items())
 _COLUMNS = """id,source,start,kind,name,system,department,site,talkgroup,
               unit,hz,modulation,flags,bookmarked,(size-44)/16000.0 AS duration"""
+
+# Some older records have both a channel label and an uncertainty flag.
+# Project them as Channel() *before* filtering, pagination and grouping. This
+# keeps History, Daily, direct lookup and the queue consistent without editing
+# the archived evidence. Keep time, rowid and ID bare for indexed lookups.
+_UNCERTAIN = """((kind='unknown' AND (talkgroup!='' OR unit!='')) OR
+    (flags!='[]' AND EXISTS (
+        SELECT 1 FROM json_each(flags)
+        WHERE value IN ('incomplete_identity','stale_status','uncertain_channel',
+                        'channel_uncertain','unconfirmed_tail')
+    )))"""
+_LABELS = ", ".join(f"CASE WHEN {_UNCERTAIN} THEN '' ELSE {key} END AS {key}"
+                    for key in ("name", "system", "department", "site", "talkgroup", "modulation"))
+_VISIBLE = f"""(
+    SELECT rowid,id,source,start,flags,bookmarked,size,state,{_LABELS},
+           CASE WHEN {_UNCERTAIN} THEN 'unknown' ELSE kind END AS kind,
+           CASE WHEN {_UNCERTAIN} THEN NULL ELSE hz END AS hz,
+           CASE WHEN {_UNCERTAIN} OR EXISTS (SELECT 1 FROM json_each(flags) WHERE value='unit_uncertain')
+                THEN '' ELSE unit END AS unit
+    FROM calls
+)"""
 
 _SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS archive (
@@ -241,7 +251,7 @@ class Archive:
 
     def get(self, id: str) -> dict:
         self._wav(id)
-        rows = self._rows(f"SELECT {_COLUMNS} FROM calls WHERE state='ready' AND id=?", (id,))
+        rows = self._rows(f"SELECT {_COLUMNS} FROM {_VISIBLE} WHERE state='ready' AND id=?", (id,))
         if not rows:
             raise KeyError("Recording unavailable")
         return rows[0]
@@ -256,7 +266,7 @@ class Archive:
     def after(self, rowid: int, limit: int = 100) -> list[dict]:
         """Finalized calls in insertion order. Also reconcile recovered writes on startup."""
         return self._rows(f"""
-            SELECT rowid, {_COLUMNS} FROM calls WHERE state='ready' AND rowid>?
+            SELECT rowid, {_COLUMNS} FROM {_VISIBLE} WHERE state='ready' AND rowid>?
             ORDER BY rowid LIMIT ?
         """, (rowid, min(500, max(1, limit))))
 
@@ -290,17 +300,13 @@ class Archive:
                 terms.append(f"({expr}) IS ?")
                 values.append(group[key])
         if uncertain:
-            terms.append("""(kind='unknown' OR EXISTS (
-                SELECT 1 FROM json_each(flags)
-                WHERE value IN ('incomplete_identity','stale_status','uncertain_channel',
-                                'channel_uncertain')
-            ))""")
+            terms.append("kind='unknown'")
         if anchor is not None:
             terms.append("(start,id)>(?,?)" if oldest else "(start,id)<(?,?)")
             values.extend(anchor)
         order = "start,id" if oldest else "start DESC,id DESC"
         return self._rows(f"""
-            SELECT {_COLUMNS} FROM calls WHERE {' AND '.join(terms)}
+            SELECT {_COLUMNS} FROM {_VISIBLE} WHERE {' AND '.join(terms)}
             ORDER BY {order} LIMIT ? OFFSET ?
         """, (*values, min(500, max(limit, 0)), max(offset, 0)))
 
@@ -324,6 +330,19 @@ class Archive:
             if not updated.rowcount:
                 raise KeyError("Recording unavailable")
 
+    def confirmed_missing(self, id: str) -> bool:
+        """Distinguish an unlinked WAV from loss or replacement of its parent mount."""
+        name = self._wav(id).name
+        with self._lock:
+            current = self._dir.lstat()
+            if not os.path.samestat(current, os.fstat(self._directory)):
+                return False
+            try:
+                os.stat(name, dir_fd=self._directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return True
+            return False
+
     def path(self, id: str) -> Path:
         path = self._wav(id)
         with self._lock:
@@ -341,11 +360,26 @@ class Archive:
 
     def history(self) -> list[dict]:
         end = (int(time()) // 3600 + 1) * 3600
+        # Group in hourly_v2 order first. Applying every CASE expression
+        # before GROUP BY would force an in-memory sort of every call across
+        # 48 hours. Only 501 original groups and 48 masked groups can reach
+        # the final merge, including any original blank groups for those hours.
+        bounds = f"state='ready' AND {_HOUR}>=?1 AND {_HOUR}<?2"
         with self._lock:
             through = self.tail()
             rows = self._db.execute(f"""
-                SELECT {_GROUP_COLUMNS}, count(*) AS count, sum(size-44)/16000.0 AS seconds
-                FROM calls WHERE state='ready' AND {_HOUR}>=? AND {_HOUR}<?
+                WITH original AS (
+                    SELECT {_GROUP_COLUMNS}, count(*) AS clips, sum(size-44) AS bytes
+                    FROM calls WHERE {bounds} AND NOT {_UNCERTAIN}
+                    GROUP BY 1,2,3,4,5,6,7,8 ORDER BY 1 DESC,2,3,4,5,6,7,8 LIMIT 501
+                ), combined AS (
+                    SELECT * FROM original
+                    UNION ALL
+                    SELECT {_HOUR}, '', '', 'unknown', '', NULL, '', '', count(*), sum(size-44)
+                    FROM calls WHERE {bounds} AND {_UNCERTAIN} GROUP BY 1
+                )
+                SELECT {', '.join(_GROUP)}, sum(clips) AS count, sum(bytes)/16000.0 AS seconds
+                FROM combined
                 GROUP BY 1,2,3,4,5,6,7,8 ORDER BY 1 DESC,2,3,4,5,6,7,8 LIMIT 501
             """, (end - 48 * 3600, end)).fetchall()
         return [dict(row, through=through, truncated=len(rows) > 500) for row in rows[:500]]

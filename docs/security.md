@@ -18,6 +18,14 @@ Audio, timestamps, unit IDs, system and channel names, filters and bookmarks can
 | Recorder compromises other containers or consumes their resources | Dedicated non-root UID/GID 18765, read-only root, dropped capabilities, no-new-privileges, one private mode-specific data bind plus two dedicated handoff binds only when enabled, small temporary filesystem, dedicated bridge, CPU, memory, process and log limits. No Docker socket, host networking, USB or media mounts. | A shared kernel remains a trust boundary. Review the resolved Compose file and effective settings on UGOS, check UID mappings and ACLs and keep Engine and OS patched. Never grant broad file access to resolve a permissions error. |
 | Disk exhaustion, slow clients or abrupt shutdown lose recordings | One receiver, bounded three-second live ring, independent writer with 12 queued clips, 90-second segment cap, disk admission checks and interrupted-write recovery. No automatic recording deletion or recording delete API. Bookmarks are excluded from the retention preview. | A crash may lose the open call and in-memory queue. Overload, filesystem errors or a full budget can drop clips. Check counters, free space and backup health. Allow headroom for snapshots, SQLite growth, filesystem overhead and other services. Hardware restart is manual after host/network checks. |
 
+## Repair review
+
+Stale browser actions, changed inputs, broad consent and delayed worker responses were the main risks in this pass. Validated revisions and expiring session-bound approvals limit what an old page can change. Missing or conflicting authority fails closed. Reauthorization requires explicit actions. Old scopes and superseded reports cannot receive new worker results. Never send preview tokens, cookies or draft text in URLs or logs. Approval receipts are process-local. A revoked session cannot retract work already committed.
+
+Temporary read faults hide speech and preserve its durable edits. A verified change or explicit removal still revokes the derived data. The source index and host remain trusted. Version 1 jobs cannot independently verify old channel metadata after an inconsistent restore. Preserve whole stopped backups. Unflagged errors in historical labels cannot be reconstructed from audio. Backup copies can still contain earlier settings, private labels and removed text.
+
+Preparation now requires exact publisher license evidence for the selected revision. Only whole privacy-eligible spans reach the selector. The worker still receives the original WAV for speech jobs, so deliberate selection and isolation remain essential. The [repair report](repairs.md) separates local verification from deployment gates. This change introduces no network endpoint, remote service, telemetry, automatic model retrieval or new dependency.
+
 ## Added boundaries in this revision
 
 | Threat | Defenses and remaining responsibility |
@@ -59,14 +67,22 @@ The hook helps prevent accidental connections. It cannot confine arbitrary nativ
 - **Logs are minimal.** The launcher disables application and access logging and emits generic worker failures. This reduces accidental disclosure and limits forensic detail. The compatibility calls route accepts metadata query parameters. Browser search uses POST and playback URLs contain opaque IDs. Keep proxy, firewall and diagnostic captures private and avoid logging request bodies, cookies, URLs or packets. Session counters and best-effort Daily coverage totals do not constitute a durable audit trail.
 - **If exposure is suspected**, disable only the recorder's Serve listener and stop the recorder. Secure evidence privately, review access rules and backups, rotate the owner password with local setup and revoke any affected tailnet devices. Check other NAS services separately. Repeat the offline checks and deployment gates before restarting.
 
+## Storage, recovery and startup review
+
+- A temporary WAV fault used to erase machine output and owner corrections. Relay now hides unverified text and search results and checks the locked archive directory before confirming an unlink. Individual calls can remain unavailable until the owner repairs storage. A replacement WAV that passes the file checks but fails its staged digest is revoked. Keep independent writers out of the archive.
+- A crash between the jobs and Daily commits used to leave a report marked complete. An additive table records pending changes, coalesces removals and prevents display of an obsolete report during recovery. Delivery can repeat. See [recovery details](jobs.md#recovering-from-interrupted-work).
+- The local trial refuses protected roots, backup manifests and interrupted restores. [Backup verification](backups.md) checks the fixed tree, modes, SQLite structures and file digests. The separately stored digest must be trusted. The backup is plaintext and may contain a password hash, audio, text, schedules and prior authorization decisions.
+- The [kernel checks](container-tests.md) reject missing or unexpected CPU, memory and PID limits, shared cgroups and worker swap. The development host failed. These are startup checks. The administrator still controls the host, storage and subsequent resource changes.
+- [Automated checks](ci.md) require read-only repository access. Do not run untrusted contributions with credentials or on a runner that can reach private services. Git history, old clones and CI logs can persist after access changes. Never commit runtime data or secrets.
+
 ## Review evidence and limits
 
 Run the following from the project root with [locked test dependencies](dependencies.md).
 
 ```sh
-.venv/bin/python -m unittest -v tests.test_security tests.test_feature_access tests.test_jobs tests.test_worker tests.test_deployment tests.test_egress
+.venv/bin/python -m unittest -v tests.test_security tests.test_feature_access tests.test_jobs tests.test_worker tests.test_deployment tests.test_egress tests.test_backup tests.test_limits tests.test_reliability
 ```
 
-All six modules passed in the [recorded run](testing.md). The 15 security checks include local configuration checks and in-process ASGI requests with temporary synthetic data. They cover setup and permissions, anonymous, forged, expired and revoked sessions, duplicate credentials, throttling, request forgery, hostile labels, invalid paths, private downloads and security headers. Additional cases cover protected search, edits, removal, generated reports, forged handoffs, intentional exclusions and safe degradation. Storage and segmentation checks in the complete suite include interrupted writes, retention boundaries and indicated encryption. The test client emits an upstream HTTPX deprecation warning. Revisit that compatibility when updating Starlette.
+These modules passed in the [recorded run](testing.md). The 15 security checks include local configuration checks and in-process ASGI requests with temporary synthetic data. They cover setup and permissions, anonymous, forged, expired and revoked sessions, duplicate credentials, throttling, request forgery, hostile labels, invalid paths, private downloads and security headers. Additional cases cover protected search, edits, removal, generated reports, forged handoffs, intentional exclusions and safe degradation. Storage and segmentation checks in the complete suite include interrupted writes, retention boundaries and indicated encryption. The test client emits an upstream HTTPX deprecation warning. Revisit that compatibility when updating Starlette.
 
 These tests do not prove network isolation, browser security, scanner identity or compatibility with actual firmware. Read the [dependency inventory](dependencies.md) for digest and package checks and their limits. Neither hash pinning nor this review establishes the absence of vulnerabilities. Recheck the trust boundaries after changes to dependencies, deployment, firmware, browser or network.

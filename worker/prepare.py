@@ -3,12 +3,13 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
-from radio.contract import require
+from radio.contract import require, unique_object
 from .weights import SOURCES, check_pin
 
 
@@ -21,18 +22,34 @@ class HubOnly(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class LicenseError(ValueError):
+    """The publisher must explicitly identify the expected license."""
+
+
+def _metadata(opener, url, repo, license_id):
+    with opener.open(url, timeout=30) as response:
+        raw = response.read((2 << 20) + 1)
+    require(len(raw) <= 2 << 20)
+    metadata = json.loads(raw, object_pairs_hook=unique_object)
+    require(isinstance(metadata, dict) and metadata.get("id") == repo)
+    card = metadata.get("cardData")
+    if not isinstance(card, dict) or card.get("license") != license_id:
+        raise LicenseError("Publisher license is missing or unexpected. Cannot verify this revision.")
+    require(isinstance(metadata.get("sha"), str) and re.fullmatch("[a-f0-9]{40}", metadata["sha"]))
+    return metadata
+
+
 def resolve(opener, name):
     repo, filename, license_id = SOURCES[name]
-    url = f"https://huggingface.co/api/models/{repo}?blobs=true"
-    with opener.open(url, timeout=30) as response:
-        metadata = json.loads(response.read(2 << 20))
-    require(metadata["id"] == repo)
-    require((metadata.get("cardData") or {}).get("license", license_id) == license_id)
+    url = f"https://huggingface.co/api/models/{repo}"
+    revision = _metadata(opener, url, repo, license_id)["sha"]
+    metadata = _metadata(opener, f"{url}/revision/{revision}?blobs=true", repo, license_id)
+    require(metadata["sha"] == revision)
     entry, = [f for f in metadata["siblings"] if f["rfilename"] == filename]
     pin = dict(repo=repo, filename=filename, license=license_id, revision=metadata["sha"],
                size=entry["size"], sha256=entry["lfs"]["sha256"])
     check_pin(name, pin)
-    require(entry["size"] == entry["lfs"]["size"])
+    require(type(entry["lfs"]["size"]) is int and entry["size"] == entry["lfs"]["size"])
     return pin
 
 
@@ -82,5 +99,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except LicenseError as error:
+        raise SystemExit(str(error)) from None
     except Exception:
         raise SystemExit("Preparation failed. Check the model source, permissions, free space and digests.") from None

@@ -1,15 +1,14 @@
 """Fabricated channel snapshots and local audio. No sockets or audio files."""
-import audioop
 import math
 import struct
 import time
-from array import array
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from threading import Event
 
 from .model import Sink
+from .pcm import encode_ulaw, pack
 from .rtp import RTPStream
 
 FRAME_MS = 20
@@ -66,13 +65,13 @@ SCHEDULE = (
 @lru_cache(maxsize=16)
 def _tone(hz: int) -> bytes:
     """A soft, bell-like 320 ms note with a rounded attack and release."""
-    samples = array("h")
+    samples = []
     for i in range(2560):
         phase = math.tau * hz * i / 8000
         wave = math.sin(phase) + .25 * math.sin(phase * 2)
         env = min(i / 100, (2559 - i) / 400, 1) * math.exp(-i / 1500)
         samples.append(round(3600 * wave * env))
-    return audioop.lin2ulaw(samples.tobytes(), 2)
+    return encode_ulaw(pack(samples))
 
 
 def _payload(index: int, offset: int) -> bytes:

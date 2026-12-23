@@ -7,7 +7,6 @@ import subprocess
 # The fixture runs as the image's service account in a fresh, networkless container.
 # Only synthetic WAV and SQLite bytes travel between invocations via pipes.
 FIXTURE = r"""
-import audioop
 import base64
 import hashlib
 import json
@@ -40,7 +39,7 @@ if step != 'save':
     for name, path in [('db', database), ('wav', folder / (key + '.wav'))]:
         path.write_bytes(base64.b64decode(snapshot[name], validate=True))
 
-pcm = audioop.ulaw2lin(b'\xef\x8d' * 800, 2)
+pcm = b'\x84\x00\x7c\x49' * 800  # Fixed PCM16LE fixture across both images.
 assert len(pcm) == 3200 and any(pcm)
 start = 1780000000.125
 archive = Archive(folder.parent, 'demo', 16 << 20, 0)

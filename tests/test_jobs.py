@@ -18,6 +18,9 @@ WORD = [{"start": 0.0, "end": 0.5, "text": "Unit two"},
         {"start": 0.5, "end": 1.0, "text": "checking in"}]
 
 
+SAFE = [WORD[0] | {"text": "Unit ready"}, WORD[1] | {"text": "Request assistance"}]
+
+
 def private(path, data):
     path.write_bytes(data)
     path.chmod(0o600)
@@ -45,8 +48,10 @@ class JobTests(unittest.TestCase):
         self.addCleanup(lambda: self.jobs.close())
 
     def open(self):
-        return Jobs(self.root, "demo", self.archive, self.inbox, self.results,
+        jobs = Jobs(self.root, "demo", self.archive, self.inbox, self.results,
                     self.removed.append, self.changed.append)
+        jobs.report_current = lambda day, request_id, scope: request_id == "a"*32 and scope == jobs.scope
+        return jobs
 
     def ready(self, **changes):
         models = {"tiny.en": 123, "qwen": 234}
@@ -85,7 +90,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.jobs.status()["settings"]["mode"], "off")
         with self.assertRaises(ValueError):
             self.jobs.action(old, "queue")
-        self.jobs.configure(dict(mode="selected", talkgroups=["121"]))
+        self.jobs.configure(dict(mode="selected", selections=[dict(kind="trunked", system="Synthetic", talkgroup="121")]))
         skipped = self.record(tg="222")
         excluded = self.record(flags=("encrypted",))
         wanted = self.record(start=STAMP - 10)
@@ -102,12 +107,13 @@ class JobTests(unittest.TestCase):
     def test_backfill_boundaries_preview_no_mutation_and_no_duplicates(self):
         keys = [self.record(start=STAMP+i) for i in (-1, 0, 1, 2)]
         self.jobs.configure(dict(mode="demand"))
-        preview = self.jobs.backfill(STAMP, STAMP+2)
+        preview = self.jobs.backfill(STAMP, STAMP+2, session="test")
         self.assertEqual(preview["count"], 2)
         self.assertGreater(preview["estimate"], 32000)
         self.assertEqual(self.jobs.status()["backlog"], 0)
-        self.assertEqual(self.jobs.backfill(STAMP, STAMP+2, True)["queued"], 2)
-        self.assertEqual(self.jobs.backfill(STAMP, STAMP+2, True)["queued"], 0)
+        self.assertEqual(self.jobs.backfill(STAMP, STAMP+2, True, session="test",
+                                            approval=preview["approval"])["queued"], 2)
+        self.assertEqual(self.jobs.backfill(STAMP, STAMP+2, session="test")["count"], 0)
         self.assertEqual([self.jobs.transcript(k)["state"] for k in keys],
                          ["skipped","pending","pending","skipped"])
 
@@ -121,8 +127,8 @@ class JobTests(unittest.TestCase):
         first = self.jobs.transcript(key)
         self.assertEqual(first["state"], "usable")
         self.assertEqual(self.jobs.matching("TWO checking", [key]), {key})
-        self.jobs.correct(key, 0, "Unit three")
-        final = self.jobs.correct(key, 0, "<Unit four>")
+        self.jobs.correct(key, 0, "Unit three", self.jobs.transcript(key)["revision"])
+        final = self.jobs.correct(key, 0, "<Unit four>", self.jobs.transcript(key)["revision"])
         self.assertEqual(final["original"], WORD)
         self.assertEqual(len(final["edits"]), 2)
         self.assertNotEqual(final["revision"], first["revision"])
@@ -136,7 +142,9 @@ class JobTests(unittest.TestCase):
         self.jobs = self.open()
         self.assertTrue(self.jobs.transcript(key)["removed"])
         self.assertEqual(self.jobs.matching("four", [key]), set())
-        self.assertEqual(self.jobs.backfill(STAMP-1,STAMP+1,True)["queued"], 0)
+        preview = self.jobs.backfill(STAMP-1, STAMP+1, session="test")
+        self.assertEqual(self.jobs.backfill(STAMP-1, STAMP+1, True, session="test",
+                                            approval=preview["approval"])["queued"], 0)
         self.assertTrue(self.archive.path(key).exists())
         self.jobs.action(key, "queue")
         self.assertEqual(self.jobs.status()["backlog"], 1)
@@ -229,12 +237,12 @@ class JobTests(unittest.TestCase):
 
     def test_summary_exact_scope_and_invalidation(self):
         key, job = self.begin()
-        self.reply(job)
+        self.reply(job, data=SAFE)
         self.jobs.tick()
         revision = self.jobs.transcript(key)["revision"]
         self.jobs.configure(dict(summary=True))
         def request(day="2026-11-01"):
-            return self.jobs.summary(day, "e"*64, ["Unit two"], refs=[(key,revision)])
+            return self.jobs.summary(day, "e"*64, ["Unit ready"], request_id="a"*32, scope=self.jobs.scope, refs=[(key,revision)])
         self.assertEqual(request("2026-11-02")["state"], "failed")
         self.assertEqual(request()["state"], "pending")
         self.assertEqual(request()["state"], "pending")
@@ -246,7 +254,7 @@ class JobTests(unittest.TestCase):
         self.reply(job, data=[0])
         self.jobs.tick()
         self.assertEqual(request(), dict(state="usable",output=[0]))
-        self.jobs.correct(key, 0, "Unit three")
+        self.jobs.correct(key, 0, "Unit three", self.jobs.transcript(key)["revision"])
         self.assertEqual(request()["state"], "failed")
         self.jobs.action(key, "remove")
         self.clean()
@@ -288,18 +296,18 @@ class JobTests(unittest.TestCase):
         for key in keys:
             job = self.staged()
             self.assertEqual(job["source"], key)
-            self.reply(job)
+            self.reply(job, data=SAFE)
             self.jobs.tick()
         def request(key):
             view = self.jobs.transcript(key)
             return self.jobs.summary(day, "e"*64, [view["segments"][0]["text"]],
-                                     refs=[(key, view["revision"])])
+                                     request_id="a"*32, scope=self.jobs.scope, refs=[(key, view["revision"])])
         for key in keys:
             request(key)
             self.jobs.tick()
             self.reply(self.staged(), data=[0])
             self.jobs.tick()
-        self.jobs.correct(keys[0], 0, "Dispatch")
+        self.jobs.correct(keys[0], 0, "Dispatch", self.jobs.transcript(keys[0])["revision"])
         self.assertEqual(request(keys[0])["state"], "pending")
         self.assertEqual(request(keys[1])["state"], "usable")
         self.jobs.tick()
@@ -362,7 +370,7 @@ class JobTests(unittest.TestCase):
         self.archive.path(private_source).chmod(0o400)
         long_source = self.archive.save(Clip(STAMP, Channel(), (), bytes(16000*91)))
         eligible = self.record()
-        self.assertEqual(self.jobs.backfill(STAMP-1, STAMP+1)["count"], 1)
+        self.assertEqual(self.jobs.backfill(STAMP-1, STAMP+1, session="test")["count"], 1)
         self.jobs.tick()
         self.assertEqual(self.staged()["source"], eligible)
         for key in (private_source, long_source):
@@ -412,18 +420,18 @@ class JobTests(unittest.TestCase):
     def test_narrow_scope_cancels_summary_and_blocks_old_references(self):
         day = "2026-11-01"
         key, job = self.begin()
-        self.reply(job)
+        self.reply(job, data=SAFE)
         self.jobs.tick()
         self.jobs.configure(dict(summary=True))
         refs = [(key, self.jobs.transcript(key)["revision"])]
-        def request(text="Unit two"):
-            return self.jobs.summary(day, "e"*64, [text], refs=refs)["state"]
+        def request(text="Unit ready"):
+            return self.jobs.summary(day, "e"*64, [text], request_id="a"*32, scope=self.jobs.scope, refs=refs)["state"]
         self.assertEqual(request("invented words"), "failed")
         self.assertEqual(request(), "pending")
         self.jobs.tick()
         staged = self.staged()
         self.assertEqual(staged["kind"], "summary")
-        self.jobs.configure(dict(mode="selected", talkgroups=["222"]))
+        self.jobs.configure(dict(mode="selected", selections=[dict(kind="trunked", system="Synthetic", talkgroup="222")]))
         self.clean()
         self.assertEqual(self.removed, [day])
         self.reply(staged, data=[0])
@@ -438,18 +446,18 @@ class JobTests(unittest.TestCase):
     def test_removal_revokes_completed_and_in_flight_batches_together(self):
         day = "2026-11-01"
         key, job = self.begin()
-        self.reply(job)
+        self.reply(job, data=SAFE)
         self.jobs.tick()
         self.jobs.configure(dict(summary=True))
         refs = [(key, self.jobs.transcript(key)["revision"])]
         def request(text):
-            return self.jobs.summary(day, "f"*64, [text], refs=refs)["state"]
-        self.assertEqual(request("Unit two"), "pending")
+            return self.jobs.summary(day, "f"*64, [text], request_id="a"*32, scope=self.jobs.scope, refs=refs)["state"]
+        self.assertEqual(request("Unit ready"), "pending")
         self.jobs.tick()
         self.reply(self.staged(), data=[0])
         self.jobs.tick()
-        self.assertEqual(request("Unit two"), "usable")
-        self.assertEqual(request("checking in"), "pending")
+        self.assertEqual(request("Unit ready"), "usable")
+        self.assertEqual(request("Request assistance"), "pending")
         self.jobs.tick()
         old = self.staged()
         self.jobs.action(key, "remove")
@@ -461,8 +469,8 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.jobs.status()["backlog"], 0)
         self.assertFalse(self.jobs.db.execute("SELECT 1 FROM jobs WHERE kind='summary'").fetchone())
         self.jobs.allow_summaries(day)
-        self.assertEqual(request("Unit two"), "failed")
-        self.assertEqual(request("checking in"), "failed")
+        self.assertEqual(request("Unit ready"), "failed")
+        self.assertEqual(request("Request assistance"), "failed")
         self.assertEqual(self.jobs.transcript(key)["segments"], [])
 
     def test_restore_allows_unchanged_audio_only_for_the_same_day(self):

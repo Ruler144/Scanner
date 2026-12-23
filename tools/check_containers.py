@@ -88,7 +88,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
 """
 CHECK_READY = """
 from pathlib import Path
-import subprocess, time
+import time
 from radio.contract import parse_ready
 from radio.jobfiles import read
 
@@ -100,6 +100,9 @@ for n in range(40):
     time.sleep(.1)
 else:
     raise AssertionError("Expected no-model worker heartbeat")
+"""
+CHECK_BINARIES = """
+import subprocess
 for tool in ("whisper-cli", "relay-select"):
     libs = subprocess.check_output(["ldd", "/usr/local/bin/" + tool])
     assert b"not found" not in libs
@@ -135,27 +138,41 @@ with sqlite3.connect((directory / "index.sqlite3").as_uri() + "?mode=ro", uri=Tr
         raise AssertionError("No new demo recording after worker stopped")
 """
 READ_CGROUP = """
-import json
+import json, sys
 from pathlib import Path
+from radio.limits import LimitError, require_limits
 root = Path("/sys/fs/cgroup")
 keys = ("memory.max", "memory.swap.max", "cpu.max", "cpu.weight", "pids.max")
-print(json.dumps({key: (root / key).read_text().strip() for key in keys if (root / key).exists()}))
+actual = {}
+for key in keys:
+    try:
+        actual[key] = (root / key).read_text().strip()
+    except (OSError, UnicodeError):
+        actual[key] = "unavailable"
+try:
+    require_limits(sys.argv[1])
+except LimitError as exc:
+    print(json.dumps([actual, str(exc)]))
+else:
+    print(json.dumps([actual, None]))
+"""
+CHECK_REFUSAL = """
+import os, subprocess, sys
+assert os.environ["RADIO_MODE"] == "demo"
+role = sys.argv[1]
+cmd = ["radio", "serve"] if role == "radio" else ["worker.run"]
+out = subprocess.run([sys.executable, "-B", "-m", *cmd], capture_output=True, timeout=15)
+assert out.returncode == 1 and f"Cannot verify {role} cgroup v2".encode() in out.stderr
 """
 
 
-def check_limits(run, cid, role):
-    """Docker may record HostConfig even without any kernel enforcement."""
-    actual = json.loads(run("exec", cid, "python", "-B", "-c", READ_CGROUP))
+def check_limits(run, interpreter, role):
+    """Use the shipped verifier. Independently report the visible kernel values."""
+    actual, error = json.loads(run(*interpreter, "-B", "-c", READ_CGROUP, role))
     print(role, "visible cgroup v2 controls", actual, flush=True)
-    cpu = actual.get("cpu.max", "").split()
-    ram = 384 << 20 if role == "radio" else 2 << 30
-    enforced = (len(cpu) == 2 and cpu[0] == cpu[1] and cpu[0].isdigit()
-                and actual.get("memory.max") == str(ram)
-                and actual.get("pids.max") == "80"
-                and (role == "radio" or actual.get("memory.swap.max") == "0"))
-    if not enforced:
-        print("WARNING: effective limits unverified or mismatched. Do not deploy.", flush=True)
-    return enforced
+    if error:
+        print("WARNING:", error, flush=True)
+    return error is None
 
 
 def exercise(app_image, worker_image, require_limits=False):
@@ -165,13 +182,16 @@ def exercise(app_image, worker_image, require_limits=False):
     env = {k: v for k, v in os.environ.items()
            if k not in excluded and not k.startswith(("COMPOSE_", "RADIO_", "AI_"))}
     name = "relay" + secrets.token_hex(4)
-    limits = []
     for image in (app_image, worker_image):
         subprocess.run([*DOCKER, "image", "inspect", image], env=env, check=True, stdout=subprocess.DEVNULL)
 
     def run(*command):
         return subprocess.check_output([*DOCKER, *command], cwd=PROJECT, text=True, env=env).strip()
 
+    driver = run("info", "--format", "{{.CgroupDriver}}").lower()
+    driver_active = driver not in ("", "none", "<no value>")
+    limits = [driver_active]
+    print("Docker cgroup driver:", driver or "missing", flush=True)
     with tempfile.TemporaryDirectory(dir=PROJECT.parent) as private:
         directory = Path(private)
         fixture = directory / "fixture"
@@ -214,8 +234,21 @@ def exercise(app_image, worker_image, require_limits=False):
                         token = run(*diagnostic, "radio", "-B", "-c", CHECK_APP)
                         assert len(token) == 64 and fingerprints.setdefault(mode, token) == token
                         if ai:
-                            run(*diagnostic, "worker", "-B", "-c", CHECK_WORKER)
-                        if mode == "demo":
+                            run(*diagnostic, "worker", "-B", "-c", CHECK_WORKER + CHECK_CONFINEMENT)
+                            if mode == "demo" and worker_image != app_image:
+                                run(*diagnostic, "worker", "-B", "-c", CHECK_BINARIES)
+                        probes = {}
+                        if ai or mode == "hardware":
+                            for role in (("radio", "worker") if ai else ("radio",)):
+                                probes[role] = check_limits(run, [*diagnostic, role], role)
+                            limits.extend(probes.values())
+                        if mode == "demo" and ai and not (driver_active and all(probes.values())):
+                            for role, verified in probes.items():
+                                if not verified and (role == "radio" or app_image != worker_image):
+                                    run(*diagnostic, role, "-B", "-c", CHECK_REFUSAL, role)
+                                    print(role, "refused demo AI startup as expected", flush=True)
+                            print("Skipping demo AI service and outage checks until limits pass.", flush=True)
+                        elif mode == "demo":
                             run(*cmd, "up", "--no-build", "-d", "radio")
                             cid = run(*cmd, "ps", "-q", "radio")
                             data = json.loads(run("inspect", cid))[0]
@@ -225,7 +258,7 @@ def exercise(app_image, worker_image, require_limits=False):
                                     and hc["SecurityOpt"] == ["no-new-privileges:true"])
                             assert hc["Memory"] == 384 << 20 and hc["PidsLimit"] == 80
                             assert hc["NanoCpus"] == 10**9
-                            limits.append(check_limits(run, cid, "radio"))
+                            limits.append(check_limits(run, ["exec", cid, "python"], "radio"))
                             run("exec", cid, "python", "-B", "-c", CHECK_CONFINEMENT)
                             mounts = {m["Destination"] for m in data["Mounts"] if m["Type"] == "bind"}
                             assert mounts == ({"/data", "/inbox", "/results"} if ai else {"/data"})
@@ -259,7 +292,7 @@ def exercise(app_image, worker_image, require_limits=False):
                                          if m["Type"] == "bind"}
                                 assert binds == {"/models": False, "/inbox": False, "/results": True}
                                 assert not meta["NetworkSettings"]["Ports"]
-                                limits.append(check_limits(run, worker, "worker"))
+                                limits.append(check_limits(run, ["exec", worker, "python"], "worker"))
                                 run("exec", worker, "python", "-B", "-c", CHECK_CONFINEMENT)
                                 run("exec", worker, "python", "-B", "-c", CHECK_WORKER)
                                 run("exec", worker, "python", "-B", "-c", CHECK_READY)

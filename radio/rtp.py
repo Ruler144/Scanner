@@ -1,7 +1,7 @@
 """RTP v2, static payload type 0. Exactly one SSRC per RTSP session."""
-import audioop
 import struct
-import sys
+
+from .pcm import decode_ulaw
 
 _HEADER = struct.Struct("!BBHII")
 REORDER = 3
@@ -81,9 +81,7 @@ class RTPStream:
             self._timestamp = (ts + len(data)) % (1 << 32)
             if discard:
                 continue
-            pcm = audioop.ulaw2lin(data, 2)
-            if sys.byteorder == "big":
-                pcm = audioop.byteswap(pcm, 2)
+            pcm = decode_ulaw(data)
             silence = bytes(2 * min(missing, MAX_PAYLOAD))
             frames.append((silence + pcm, gap or bool(missing)))
         return frames

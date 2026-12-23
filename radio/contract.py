@@ -6,7 +6,7 @@ import re
 import time
 import unicodedata
 
-ENGINE_VERSION = "whisper.cpp-1.9.6+llama.cpp-1.2.0-relay1"
+ENGINE_VERSION = "whisper.cpp-1.9.6+llama.cpp-1.2.0-relay3"
 LIMIT = 256 * 1024
 SPEECH = {"tiny.en", "base.en"}
 MODELS = SPEECH | {"qwen"}
@@ -18,7 +18,7 @@ def require(ok):
         raise ValueError("Invalid worker message")
 
 
-def _object(pairs):
+def unique_object(pairs):
     result = dict(pairs)
     require(len(result) == len(pairs))
     return result
@@ -27,7 +27,7 @@ def _object(pairs):
 def decode(raw: bytes) -> dict:
     require(isinstance(raw, bytes) and 0 < len(raw) <= LIMIT)
     try:
-        obj = json.loads(raw.decode(), object_pairs_hook=_object)
+        obj = json.loads(raw.decode(), object_pairs_hook=unique_object)
     except (ValueError, RecursionError, OverflowError):
         raise ValueError("Invalid worker JSON") from None
     require(type(obj) is dict)
@@ -87,7 +87,7 @@ def parse_result(raw: bytes, job: dict) -> dict:
             last = span["end"]
     else:
         require(all(type(n) is int and 0 <= n < len(job["data"]) for n in data))
-        require(len(set(data)) == len(data))
+        require(len(data) <= 1)  # one selected position or an explicit abstention
     return obj
 
 

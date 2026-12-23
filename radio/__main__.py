@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import auth, egress
 from .config import Config, environment
+from .limits import require_limits
 
 
 def main():
@@ -41,6 +42,8 @@ def main():
     else:
         from .roots import validate_root
         config = environment()
+        if config.mode == "hardware" or config.ai:
+            require_limits("radio")
         validate_root(config.root, config.mode)
         host = "0.0.0.0" if os.getenv("RADIO_CONTAINER") == "1" else "127.0.0.1"
         port = 8080

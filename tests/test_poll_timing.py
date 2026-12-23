@@ -1,5 +1,4 @@
 """Independent clocks. An 8 kHz sample can be identified in the final WAV."""
-import audioop
 import math
 from pathlib import Path
 import struct
@@ -13,6 +12,7 @@ from radio import hardware
 from radio.archive import Archive
 from radio.config import Config
 from radio.demo import CREEK, Station, events
+from radio.pcm import decode_ulaw, encode_ulaw
 from radio.recorder import Recorder
 from radio.rtp import RTPStream
 from radio.segment import Segmenter
@@ -22,6 +22,7 @@ B = Station("B", "Synthetic", "851.2125", "222", "101")
 BASE = 1_700_000_000
 SILENCE = b"\xff" * 160
 DEFAULT_MARKERS = (0x94, 0x21)
+DEFAULT_AMPLITUDES = (13948, -7676)
 
 
 def voice(n, part):
@@ -31,8 +32,8 @@ def voice(n, part):
         phase = (185 if part == "A" else 227) * math.tau * t
         return int((math.sin(phase) + .38 * math.sin(phase * 2)) *
                    (3900 + 2300 * math.sin(17 * t)))
-    pcm = struct.pack("=160h", *(sample(n * 160 + i) for i in range(160)))
-    return audioop.lin2ulaw(pcm, 2)
+    pcm = struct.pack("<160h", *(sample(n * 160 + i) for i in range(160)))
+    return encode_ulaw(pcm)
 
 
 def render(reports, bursts, markers=DEFAULT_MARKERS, *, swap=False, drop=(), pre=.24):
@@ -59,7 +60,7 @@ def render(reports, bursts, markers=DEFAULT_MARKERS, *, swap=False, drop=(), pre
                             payload = voice(n, key)
                         else:
                             payload = bytes([markers["AB".index(key)]]) * 160
-                expected.extend(audioop.ulaw2lin(payload, 2))
+                expected.extend(decode_ulaw(payload))
                 packet = struct.pack("!BBHII", 0x80, 0, (65530 + n) % 65536,
                                      (2**32 - 1600 + 160*n) % 2**32, 4) + payload
                 delay = 24 if swap and n in (5, 11, 12, 15) else 0
@@ -85,7 +86,7 @@ def render(reports, bursts, markers=DEFAULT_MARKERS, *, swap=False, drop=(), pre
 
 
 def samples(pcm):
-    return list(memoryview(pcm).cast("h"))
+    return [sample for sample, in struct.iter_unpack("<h", pcm)]
 
 
 def signal(pcm):
@@ -97,6 +98,32 @@ def quiet(station=A):
 
 
 class PollTests(TestCase):
+    def test_receiver_levels_and_exclusion(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        sink = Recorder(Config(root, "https://example.invalid"), MagicMock())
+        sink.connection(True)
+        sink.status(A.xml())
+        sink.audio(struct.pack("<h", -32768) * 320)
+        sink.audio(struct.pack("<hh", 123, -124) * 160)
+        self.assertEqual(sink.snapshot()["levels"], [0] * 73 + [32768, 124])
+        sink.status(A.xml().replace(b"<Property ", b'<Property Encrypted="yes" '))
+        sink.audio(struct.pack("<h", 1234) * 320)
+        self.assertEqual(sink.snapshot()["levels"], [0] * 75)
+        sink.connection(False)
+        self.assertEqual(sink.snapshot()["levels"], [0] * 75)
+
+    def test_recording_gate_at_both_rms_thresholds(self):
+        for active, threshold in ((True, 64), (False, 96)):
+            for level in (threshold - 1, threshold):
+                with self.subTest(active=active, level=level):
+                    clips = []
+                    segment = Segmenter(clips.append, 0, .65)
+                    segment.status(A.xml(quiet=not active), 0)
+                    data = struct.pack("<hh", level, -level) * 80
+                    segment.audio(data, False, .02, BASE)
+                    segment.flush()
+                    self.assertEqual([c.pcm for c in clips], [data] if level == threshold else [])
+
     def check_audio(self, result):
         expected, live, clips = result
         self.assertEqual(signal(live), signal(expected))
@@ -152,7 +179,7 @@ class PollTests(TestCase):
             clips = self.check_audio(render(reports, bursts, pair))
             self.check_uncertain(clips[0][0])
             if pair is not None:
-                a, b = samples(audioop.ulaw2lin(bytes(pair), 2))
+                a, b = samples(decode_ulaw(bytes(pair)))
                 all_samples = signal(b"".join(pcm for _, pcm in clips))
                 self.assertEqual((all_samples.count(a), all_samples.count(b)), (1280, 1600))
                 for row, pcm in clips:
@@ -199,7 +226,7 @@ class PollTests(TestCase):
         _, live, clips = render(reports, [("A", 0, 180), ("B", 260, 1100)])
         self.assertEqual(len(clips), 1)
         self.assertEqual(clips[0][0]["talkgroup"], "121")
-        self.assertEqual(signal(clips[0][1]), samples(audioop.ulaw2lin(b"\x94"*1440, 2)))
+        self.assertEqual(signal(clips[0][1]), [DEFAULT_AMPLITUDES[0]] * 1440)
         # The live path cannot recall samples already played before the poll.
         self.assertTrue(any(live[260*16:500*16]))
         self.assertFalse(any(live[500*16:]))
@@ -212,7 +239,7 @@ class PollTests(TestCase):
                 clips = self.check_audio(render(reports, bursts, swap=True, drop=(4,)))
                 self.check_uncertain(clips[0][0])
                 self.assertIn("packet_gap", clips[0][0]["flags"])
-                a, b = samples(audioop.ulaw2lin(bytes(DEFAULT_MARKERS), 2))
+                a, b = DEFAULT_AMPLITUDES
                 for row, pcm in clips:
                     if row["name"] == before.name:
                         self.assertNotIn(b, samples(pcm))
@@ -231,7 +258,7 @@ class PollTests(TestCase):
         reports = quiet(B) | {0: A.xml(), 250: B.xml()}
         bursts = [("A", 0, 260), ("B", 260, 520)]
         clips = self.check_audio(render(reports, bursts, swap=True))
-        a, b = samples(audioop.ulaw2lin(bytes(DEFAULT_MARKERS), 2))
+        a, b = DEFAULT_AMPLITUDES
         for row, pcm in clips:
             if row["talkgroup"] == "222":
                 self.assertNotIn(a, samples(pcm))
@@ -299,8 +326,8 @@ class PollTests(TestCase):
         # Packet 2 arrived while excluded and is held waiting for packet 1.
         # Clearance must not release its contents into the following call.
         attempt(packet(0, SILENCE), packet(2, b"\x94"*160), clear, packet(1, SILENCE),
-                packet(3, b"\x21"*160))
-        expected = samples(audioop.ulaw2lin(b"\x21"*160, 2))
+                packet(3, b"\x21"*160), clear)
+        expected = [DEFAULT_AMPLITUDES[1]] * 160
         self.assertEqual(signal(sink.live.read(-1)[1]), expected)
         sink.connection(False)
         clip = sink.pending.get_nowait()
@@ -329,6 +356,7 @@ class PollTests(TestCase):
         # Reconnection cannot inherit either speaker or pre-roll.
         segment.status(B.xml(), 5.0)
         segment.audio(block, False, 5.0, BASE + 3605)
+        segment.status(B.xml(), 5.02)
         segment.flush()
         self.assertEqual(clips[1].channel.talkgroup, "222")
         self.assertEqual(clips[1].pcm, block)

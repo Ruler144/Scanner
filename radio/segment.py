@@ -1,10 +1,10 @@
 """Resolve ordered PCM between independent GSI reports. Single receiver thread."""
-import audioop
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from .model import Channel, Clip
+from .pcm import rms
 from .status_xml import Snapshot, parse_status
 
 RATE = 16000  # bytes/second
@@ -102,7 +102,7 @@ class Segmenter:
         self._lagged = False
 
     def flush(self) -> None:
-        self._resolve(None, self._last_audio)
+        self._resolve(None, self._last_audio, final=True)
         self._finish()
         self._clear_lead()
         self._last_status = self._last_audio = self._switched_at = float("-inf")
@@ -118,7 +118,7 @@ class Segmenter:
         if self._quiet_since is not None and now - self._quiet_since >= self._delay:
             self._finish()
 
-    def _resolve(self, following: Snapshot | None, now: float) -> None:
+    def _resolve(self, following: Snapshot | None, now: float, *, final: bool = False) -> None:
         """Decide only the interval since the last report, exactly once."""
         state, ch = self.state, self.channel
         if self._lagged:
@@ -127,10 +127,7 @@ class Segmenter:
             if _identity(ch) != _identity(following.channel):
                 # Adjacent sample-aligned snapshots can support a single block.
                 # Across a real poll interval no switch instant is known.
-                aligned = (self._pending_bytes <= BLOCK and
-                           (now - self._last_status <= .020001 or
-                            (following.state == "stale" and
-                             self._last_audio - self._last_status <= .020001)))
+                aligned = self._pending_bytes <= BLOCK and now - self._last_status <= .020001
                 if not aligned:
                     state, ch = "uncertain", Channel()
             elif state == "quiet" and following.state == "receiving":
@@ -138,19 +135,28 @@ class Segmenter:
                 # active unit. Never borrow a unit from a muted snapshot.
                 state, ch = "onset", following.channel
 
+        # The final poll has no successor to corroborate the pending sound.
+        # Keep the opening squelch evidence for the energy threshold only.
+        tail = final and state in ("receiving", "quiet")
+        if tail:
+            ch = Channel()
+
         for frame in self._pending:
             # A reordered RTP block can emerge after the GSI boundary while
             # belonging to the unresolved interval on the sample clock.
             if frame.media_time + .002 < self._switched_at:
-                self._consume(frame, "uncertain", Channel())
+                self._consume(frame, "uncertain", Channel(), tail=tail)
             else:
-                self._consume(frame, state, ch)
+                self._consume(frame, state, ch, tail=tail)
         self._clear_pending()
 
     def _transition(self, snapshot: Snapshot, now: float) -> None:
         new, state = snapshot.channel, snapshot.state
         if state == "encrypted":
             self._clear_pending()
+        elif state == "stale":
+            # Expiry is not a corroborating scanner report, even for one block.
+            self._resolve(None, now, final=True)
         else:
             self._resolve(snapshot, now)
         self._expire_tail(now)
@@ -228,9 +234,21 @@ class Segmenter:
             del self._lead[:len(self._lead) - self._pre]
         self._lead_gap = self._pre if gap else max(0, self._lead_gap - len(pcm))
 
-    def _consume(self, frame: _Frame, state: str, ch: Channel) -> None:
+    def _consume(self, frame: _Frame, state: str, ch: Channel, *, tail: bool = False) -> None:
         self._expire_tail(frame.arrival)
-        meaningful = _signal(frame, state)
+        if ((tail or state in ("stale", "uncertain")) and self._clip is not None
+                and self._clip != ch):
+            # Digital silence may finish the prefix. Split at the first sound
+            # even when an expired decision window forced early eviction.
+            # A quiet continuation must never inherit the prefix's identity.
+            if any(frame.pcm):
+                self._finish()
+                self._begin(frame.utc, ch, "stale" if state == "stale" else "uncertain")
+            else:
+                tail = False
+        # Late polls disqualify identity, but until status expires the last
+        # open squelch still supports the quieter recording threshold.
+        meaningful = _signal(frame, self.state if state == "stale" else state)
         if meaningful:
             if state == "quiet":
                 ch = Channel()
@@ -249,7 +267,9 @@ class Segmenter:
                 if not meaningful:
                     self._buffer(frame.pcm[offset:], frame.gap)
                     break
-                self._begin(frame.utc + offset / RATE, ch, state)
+                self._begin(frame.utc + offset / RATE, ch, "uncertain" if tail else state)
+            if tail:
+                self._flags.update(("uncertain_channel", "unconfirmed_tail"))
             n = min(LIMIT - len(self._pcm), len(frame.pcm) - offset)
             self._pcm.extend(frame.pcm[offset:offset + n])
             offset += n
@@ -295,6 +315,6 @@ class Segmenter:
             data = pcm[offset:offset + BLOCK]
             media_time = self._origin + self._sample / 8000
             label = utc + (media_time - now)
-            self._hold(_Frame(media_time, now, label, data, gap, audioop.rms(data, 2)))
+            self._hold(_Frame(media_time, now, label, data, gap, rms(data)))
             self._sample += len(data)//2
         return pcm

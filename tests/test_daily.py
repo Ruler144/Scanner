@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, RLock
 import time
 from unittest import TestCase
 from unittest.mock import patch
@@ -33,8 +33,10 @@ def transcript(text="Request assistance", revision="a", state="usable"):
 
 
 class ScriptedJobs:
-    """Select every span, including deliberately unsafe ones, in reverse order."""
+    """One-choice model double. Cache all submitted quotes for inspection."""
     def __init__(self):
+        self.lock = RLock()
+        self.scope = "a" * 32
         self.clips = {}
         self.cache = {}
         self.removed = set()
@@ -50,16 +52,32 @@ class ScriptedJobs:
         self.scans.append(len(ids))
         return {key: self.clips[key] for key in ids if key in self.clips}
 
-    def summary(self, day, revision, texts, retry=False, refs=()):
+    def begin_report(self, day):
+        pass
+
+    def summary(self, day, revision, texts, retry=False, refs=(), *, request_id, scope):
+        assert self.report_current(day, request_id, scope)
         if revision not in self.cache:
             self.cache[revision] = (day, list(texts), list(refs))
-        return dict(state="usable", output=list(reversed(range(len(texts)))))
+        return dict(state="usable", output=[0])
+
+    def report_pending(self, day):
+        return False
 
     def suppressed(self, day):
         return day in self.removed
 
     def allow_summaries(self, day):
         self.removed.discard(day)
+
+
+class ExhaustiveDaily(Daily):
+    """Stress pagination and membership independently of one-choice inference."""
+    @staticmethod
+    def _choices(indices, size):
+        # Validate the worker's single selection first. Generate a worst-case
+        # ledger only inside this fixture, never in the production parser.
+        return range(size) if Daily._choices(indices, size) else []
 
 
 class DailyTests(TestCase):
@@ -135,6 +153,7 @@ class DailyTests(TestCase):
         self.assertFalse(self.daily.path.exists())
 
     def test_each_channel_view_matches_source_ids_and_keeps_voice_hops(self):
+        self.daily = ExhaustiveDaily(self.root, self.archive, self.health)
         self.daily.enable(self.jobs)
         original = self.record(START, DISPATCH)
         hopped = self.record(START + 1, replace(DISPATCH, hz=851020000))
@@ -159,6 +178,7 @@ class DailyTests(TestCase):
         self.assertCountEqual(groups, [{original, hopped}, {other}, {local}, {local2}, {unknown}])
 
     def test_busy_day_all_ids_once_even_beyond_history_and_page_caps(self):
+        self.daily = ExhaustiveDaily(self.root, self.archive, self.health)
         self.daily.enable(self.jobs)
         # 601 distinct TGs, 21 hours, 1,237 distinct hour/TG groups. A transcript
         # falls into exactly one category irrespective of bookmarks or signal flags.
@@ -198,6 +218,7 @@ class DailyTests(TestCase):
         self.assertEqual(set(self.jobs.cache), cached)
 
     def test_late_clip_correction_and_retry_reuse_unchanged_batches(self):
+        self.daily = ExhaustiveDaily(self.root, self.archive, self.health)
         self.daily.enable(self.jobs)
         keys = [self.record(START + i*3600) for i in range(3)]
         self.assertEqual(self.run_day()["item_count"], 3)
@@ -235,6 +256,8 @@ class DailyTests(TestCase):
         self.assertEqual(view["summary"]["failed"], 1)
         self.assertEqual(view["summary"]["sent"], 16)
         self.assertEqual(view["item_count"], 1)
+        self.daily = ExhaustiveDaily(self.root, self.archive, self.health)
+        self.daily.enable(self.jobs)
         good = self.run_day()
         self.assertEqual(good["summary"]["state"], "complete")
         self.assertEqual(good["item_count"], 17)
@@ -275,7 +298,9 @@ class DailyTests(TestCase):
         texts = [text for _, batch, _ in self.jobs.cache.values() for text in batch]
         self.assertNotIn("Roger", texts)
         self.assertTrue(all(len(text.encode()) <= 256 for text in texts))
-        self.assertIn("☃" * 215, "".join(texts))
+        self.assertEqual(texts, ["Copy"])
+        self.assertEqual(result["summary"]["omitted"], 9)
+        self.assertEqual(result["summary"]["ranked"], 1)
 
     def test_empty_and_no_usable_speech(self):
         self.daily.enable(self.jobs)
@@ -321,7 +346,8 @@ class DailyTests(TestCase):
                 self.daily.schedule(True, bad)
         start, _ = boundaries("2026-11-01")
         self.record(start - 60)
-        self.daily.schedule(True, "01:15")
+        with patch("radio.daily.time.time", return_value=start):
+            self.daily.schedule(True, "01:15")
         self.daily.tick(now=start + 3600)
         self.assertFalse(self.jobs.cache)
         restarted = Daily(self.root, self.archive, self.health)
@@ -335,7 +361,8 @@ class DailyTests(TestCase):
 
     def test_restart_before_run_time_catches_last_due_day_once(self):
         self.daily.enable(self.jobs)
-        self.daily.schedule(True)
+        with patch("radio.daily.time.time", return_value=START):
+            self.daily.schedule(True)
         self.record(START + 1)
         self.record(END + 1)
         self.daily.tick(now=START + 1000)
@@ -357,11 +384,12 @@ class DailyTests(TestCase):
         self.assertEqual(recovered.view(DAY)["summary"]["version"], 1)
 
     def test_late_insertion_after_restart_does_not_need_an_open_browser(self):
+        self.daily = ExhaustiveDaily(self.root, self.archive, self.health)
         self.daily.enable(self.jobs)
         self.record(START + 120)
         self.assertEqual(self.run_day()["summary"]["version"], 1)
         self.record(START + 60)
-        restarted = Daily(self.root, self.archive, self.health)
+        restarted = ExhaustiveDaily(self.root, self.archive, self.health)
         restarted.enable(self.jobs)
         restarted.tick(now=END + 3600)
         restarted.tick(now=END + 3605)
@@ -401,7 +429,8 @@ class DailyTests(TestCase):
         self.daily.enable(self.jobs)
         self.record(START)
         self.assertEqual(self.run_day()["item_count"], 1)
-        self.daily.schedule(True)
+        with patch("radio.daily.time.time", return_value=END):
+            self.daily.schedule(True)
         self.jobs.removed.add(DAY)
         self.daily.remove(DAY)
         self.daily.changed(DAY)

@@ -95,6 +95,7 @@ class SegmentTests(TestCase):
             self.seg.status(station.xml(quiet), i * .02)
             pcm, gap = stream.feed(next(examples)[1])[0]
             self.frame(i * .02, bytes(len(pcm)) if quiet else pcm, gap)
+        self.seg.status(HARBOR.xml(), .14)  # corroborate the final block too
         self.seg.flush()
         self.assertEqual(len(self.clips), 4)
         with TemporaryDirectory() as folder:
@@ -125,6 +126,7 @@ class SegmentTests(TestCase):
         self.seg.status(changed.xml(), .02)
         self.assertEqual(self.seg.channel.unit, "")
         self.frame(.02)
+        self.seg.status(changed.xml(), .04)
         self.seg.flush()
         self.assertEqual(len(self.clips), 1)
         self.assertEqual(self.clips[0].flags, ("frequency_changed", "unit_uncertain"))
@@ -135,6 +137,7 @@ class SegmentTests(TestCase):
                                  NORTH.xml().replace(b'TGID="TGID:3401"', b'')]):
             self.seg.status(xml, i * .02)
             self.frame(i * .02)
+        self.seg.status(xml, .06)
         self.seg.flush()
         self.assertEqual(len(self.clips), 3)
         self.assertEqual(self.clips[-1].channel.talkgroup, "")
@@ -164,6 +167,7 @@ class SegmentTests(TestCase):
         self.frame(.02, bytes(320))
         self.seg.status(EAST.xml(), .04)
         self.frame(.04)
+        self.seg.status(EAST.xml(), .06)
         self.seg.flush()
         self.assertEqual(self.clips[0].channel.name, "East Patrol")
         self.assertEqual(self.clips[0].pcm, bytes(320) + b"\x11\x04" * 160)

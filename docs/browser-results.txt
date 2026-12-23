@@ -34,4 +34,6 @@ PASS synthetic daily-partial, 1440 and 390 px
 PASS synthetic daily-complete, 1440 and 390 px
 PASS system, conventional, unknown, TG, voice hop, exact archive IDs and escaped private text
 PASS partial and full-day coverage, seek, backfill, TG drill-down and derived-only removal
+PASS two authenticated tabs, replaced transcript, 409, retained draft and explicit refresh
+PASS 390/1440 exact identities, uncertain details, revocation, stale approval and bounded range
 PASS loopback TLS owner login, no external requests, private phrases or page errors

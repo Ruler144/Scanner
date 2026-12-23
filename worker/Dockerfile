@@ -12,7 +12,7 @@ WORKDIR /app
 COPY --chmod=0555 --from=build /build/whisper.cpp-1.9.6/out/bin/whisper-cli /build/relay-select /usr/local/bin/
 COPY --chmod=0444 --from=build /build/whisper.cpp-1.9.6/LICENSE /licenses/whisper.cpp
 COPY --chmod=0444 --from=build /build/llama.cpp-1.2.0/LICENSE /licenses/llama.cpp
-COPY --chmod=0444 radio/__init__.py radio/jobfiles.py radio/contract.py radio/
+COPY --chmod=0444 radio/__init__.py radio/jobfiles.py radio/contract.py radio/limits.py radio/pcm.py radio/
 COPY --chmod=0444 worker/__init__.py worker/run.py worker/weights.py worker/infer.py worker/
 # COPY --chmod sets directory modes too. Restore traversal without granting write access.
 RUN --network=none chmod 0555 /app/radio /app/worker /licenses

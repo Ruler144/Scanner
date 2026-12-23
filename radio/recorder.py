@@ -1,5 +1,4 @@
 """One receiver thread, one bounded writer, no work per connected listener."""
-import audioop
 import queue
 import sqlite3
 import threading
@@ -10,6 +9,7 @@ from .archive import Archive, StorageLimit
 from .config import Config
 from .demo import Demo, SEED_SECONDS, seed
 from .model import Channel, Clip, Receiver
+from .pcm import peak
 from .segment import Segmenter
 
 
@@ -30,11 +30,10 @@ class LiveBuffer:
         with self.lock:
             self.data.clear()
 
-    def levels(self):
-        # Peak envelope of the last 3 seconds at 40 ms resolution.
+    def history(self) -> bytes:
+        """Last 3 seconds at this instant, left-padded with silence."""
         with self.lock:
-            samples = bytes(self.data).rjust(48000, b"\0")
-        return [audioop.max(samples[i:i + 640], 2) for i in range(0, 48000, 640)]
+            return bytes(self.data).rjust(48000, b"\0")
 
     def read(self, after: int):
         with self.lock:
@@ -104,6 +103,8 @@ class Recorder:
             def audio(self, pcm, gap=False):
                 segment.audio(pcm, gap, virtual, base + virtual)
 
+            archive_audio = audio
+
         seed(Replay(), advance)
         segment.flush()
 
@@ -149,7 +150,10 @@ class Recorder:
             self.failed = not self.stop.is_set()
 
     def close(self):
-        self.stop.set()
+        with self.lock:
+            self.stop.set()
+        # The receiver drains its reorder queue and flushes the segment
+        # before the writer can see the end-of-queue sentinel.
         self.radio.join()
         while self.writer.is_alive():
             try:
@@ -187,6 +191,12 @@ class Recorder:
             return self.segment.state == "encrypted"
 
     def audio(self, pcm: bytes, gap: bool = False):
+        self._audio(pcm, gap, live=True)
+
+    def archive_audio(self, pcm: bytes, gap: bool = False):
+        self._audio(pcm, gap, live=False)
+
+    def _audio(self, pcm: bytes, gap: bool, *, live: bool):
         with self.lock:
             if gap:
                 self._event("gap")
@@ -194,7 +204,8 @@ class Recorder:
             self.audio_time = time.monotonic()
             self.last_audio = time.time()
             safe = self.segment.audio(pcm, gap, self.audio_time, self.last_audio)
-            self.live.append(safe)
+            if live and not self.stop.is_set():
+                self.live.append(safe)
 
     def snapshot(self):
         with self.lock:
@@ -209,8 +220,9 @@ class Recorder:
             capturing = self.segment.capturing
             if recording == "ready":
                 recording = "recording" if capturing else "saving" if saving else "waiting"
-            return dict(
-                levels=self.live.levels(), mode=self.config.mode, online=online, failed=self.failed, state=state,
+            samples = self.live.history()
+            result = dict(
+                mode=self.config.mode, online=online, failed=self.failed, state=state,
                 capturing=capturing, saving=saving, pending=self.pending_count,
                 status_fresh=online and state != "stale" and now - self.status_time <= 1.5,
                 uncertain=state == "stale" or self.segment.uncertain,
@@ -219,3 +231,6 @@ class Recorder:
                 last_audio=self.last_audio, last_status=self.last_status, reconnects=self.reconnects,
                 gaps=self.gaps, invalid=self.invalid, dropped=self.dropped, saved=self.saved,
             )
+        # Compute the 40 ms peak envelope without holding up the receiver lock.
+        result["levels"] = [peak(samples[i:i + 640]) for i in range(0, 48000, 640)]
+        return result

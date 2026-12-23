@@ -118,7 +118,9 @@ class DeploymentTests(unittest.TestCase):
             self.configure(mode, ai=True)
         # Exercise only launcher decisions. No real engine or receiver here.
         simulated = self.directory / ".env.hardware"
-        simulated.write_text(simulated.read_text().replace("_CONFIRMED=no", "_CONFIRMED=yes"))
+        simulated.write_text(simulated.read_text().replace("_CONFIRMED=no", "_CONFIRMED=yes")
+                             .replace("NAS_LAN_IP=", "NAS_LAN_IP=10.0.0.4")
+                             .replace("SCANNER_IP=", "SCANNER_IP=10.0.0.5"))
         with (patch.object(deploy, "PROJECT", self.directory),
               patch.object(subprocess, "check_output", return_value="none\n") as info,
               patch.object(subprocess, "run") as run):
@@ -136,7 +138,38 @@ class DeploymentTests(unittest.TestCase):
             info.return_value = "systemd\n"
             with patch("sys.argv", ["deploy.py", "demo", "--ai", "up"]):
                 deploy.main()
-            self.assertEqual(run.call_count, 6)
+            self.assertEqual(run.call_count, 8)
+            commands = [call.args[0] for call in run.call_args_list[3:]]
+            for index, role in enumerate(("radio", "worker")):
+                self.assertEqual(commands[index][-9:], [
+                    "run", "--rm", "--no-deps", role, "python", "-B", "-m", "radio.limits", role])
+            self.assertEqual(commands[2][-1], "radio.roots")
+            self.assertEqual(commands[3][-4:], ["up", "-d", "--no-build", "radio"])
+            self.assertEqual(commands[4][-4:], ["up", "-d", "--no-build", "worker"])
+
+    def test_active_driver_with_ineffective_controls_stops_before_any_up(self):
+        config = dict(NAS_LAN_IP="10.0.0.4", SCANNER_IP="10.0.0.5",
+                      RADIO_FIREWALL_CONFIRMED="yes", RADIO_CLEAR_ONLY_CONFIRMED="yes")
+        for mode, ai, denied in (("hardware", False, "radio"), ("demo", True, "radio"),
+                                 ("demo", True, "worker"), ("hardware", True, "worker")):
+            args = ["deploy.py", mode, *(["--ai"] if ai else []), "up"]
+            probes = []
+
+            def probe(cmd, **kwargs):
+                self.assertTrue(kwargs["check"])
+                self.assertEqual(cmd[-2], "radio.limits")
+                self.assertNotIn("up", cmd)
+                probes.append(cmd[-1])
+                if probes[-1] == denied:
+                    raise subprocess.CalledProcessError(1, cmd)
+
+            with (self.subTest(args=args, denied=denied),
+                  patch.object(deploy, "settings", return_value=config),
+                  patch.object(subprocess, "check_output", return_value="cgroupfs\n"),
+                  patch.object(subprocess, "run", side_effect=probe),
+                  patch("sys.argv", args), self.assertRaises(subprocess.CalledProcessError)):
+                deploy.main()
+            self.assertEqual(probes, ["radio", "worker"] if denied == "worker" else ["radio"])
 
     def test_stopped_copy_preserves_source_index_metadata_and_permissions(self):
         old = self.directory / "legacy"

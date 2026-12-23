@@ -44,7 +44,8 @@ def simulate(args, stdin, stdout, active):
     else:
         assert args[0].name == "relay-select"
         batch = json.load(stdin)
-        assert 1 <= len(batch) <= 16 and batch["A"] == "Request assistance."
+        assert 1 <= len(batch) <= 16 and int(args[2]) == len(batch)
+        assert set(batch.values()) == {"Request assistance."}
         stdout.write(b"A\n")
         stdout.flush()
 
@@ -116,8 +117,8 @@ def exercise():
         daily.generate(DAY)
         daily.tick()
         jobs.tick()
-        assert jobs.status()["backlog"] == 8
-        for _ in range(8):
+        assert jobs.status()["backlog"] == 4
+        for _ in range(4):
             worker.step()
             jobs.tick()
         # Bypass just the scheduler's next polling delay in this disposable copy.
@@ -126,7 +127,7 @@ def exercise():
         daily.tick()
         view = daily.view(DAY)
         assert view["summary"]["sent"] == view["count"] == view["categories"]["usable"] == 60
-        assert view["summary"]["state"] == "complete" and view["item_count"] == 8
+        assert view["summary"]["state"] == "complete" and view["item_count"] == 4
         assert all(i["offset"] == .2 and i["text"] == "Request assistance." for i in view["items"])
         assert "555-" not in json.dumps(view)
         assert not list(inbox.glob("*.wav")) and not list(inbox.glob("*.json"))

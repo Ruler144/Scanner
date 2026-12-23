@@ -94,7 +94,7 @@ const clock = formatter({...shortTime, second:"2-digit"});
 const day = formatter({month:"short",day:"numeric"});
 const stamp = formatter({...shortTime, second:"2-digit",month:"short",day:"numeric",timeZoneName:"short"});
 const time = epoch => epoch ? stamp.format(epoch * 1000) : "No packets";
-const title = call => call.name || (call.talkgroup ? "TG " + call.talkgroup : "Unidentified");
+const title = call => uncertain(call) ? "Unidentified" : call.name || (call.talkgroup ? "TG " + call.talkgroup : "Unidentified");
 const mhz = hz => hz ? (hz / 1e6).toFixed(6).replace(/(\.\d{4})0{1,2}$/, "$1").replace(/(\.\d{5})0$/, "$1") : "—";
 function lengthText(seconds) {
   const s = Math.round(seconds);
@@ -120,7 +120,7 @@ function label(id, text, tone) {
   $(id).className = tone;
 }
 function renderStatus(s) {
-  const ch = s.channel;
+  const ch = s.uncertain ? {} : s.channel;
   $("demo").hidden = s.mode !== "demo";
   $("source").textContent = s.mode === "demo" ? "SDS200 simulator" : "SDS200 · Ethernet";
   const state = {
@@ -141,7 +141,8 @@ function renderStatus(s) {
   $("context").textContent = [ch.system, ch.department].filter(Boolean).join("  /  ") ||
     (s.state === "stale" ? "Waiting for current status" : "—");
   if (s.uncertain && s.online && s.state !== "encrypted") {
-    $("context").textContent = "Uncertain channel · " + $("context").textContent;
+    $("channel").textContent = "Uncertain channel";
+    $("context").textContent = "Waiting for current status";
   }
   $("frequency").textContent = mhz(ch.hz);
   $("scale").hidden = !ch.hz;
@@ -264,11 +265,12 @@ $("content").addEventListener("scroll", () => {
 }, {passive:true});
 
 function details(c) {
+  const ch = uncertain(c) ? {} : c;
   $("info").replaceChildren(...[
     ["Start",time(c.start)], ["Duration",c.duration.toFixed(2)+" s"], ["Source",c.source],
-    ["Channel",title(c)], ["System",c.system], ["Department",c.department], ["Site",c.site],
-    ["Type", c.kind], ["Talkgroup",c.talkgroup], ["Unit ID",c.unit],
-    ["MHz",mhz(c.hz)], ["Modulation",c.modulation],
+    ["Channel",title(c)], ["System",ch.system], ["Department",ch.department], ["Site",ch.site],
+    ["Type", ch.kind], ["Talkgroup",ch.talkgroup], ["Unit ID",c.flags.includes("unit_uncertain") ? "" : ch.unit],
+    ["MHz",mhz(ch.hz)], ["Hz",ch.hz], ["Modulation",ch.modulation],
     ["Identity", uncertain(c) ? "Uncertain" : "Reported"],
     ["Quality", c.flags.join(", ").replaceAll("_"," ") || "No flags"]
   ].map(pair => line(...pair)));
@@ -277,8 +279,8 @@ function details(c) {
   transcriptView(c);
 }
 function uncertain(c) {
-  return c.kind === "unknown" || c.flags.some(flag =>
-    ["stale_status","uncertain_channel","incomplete_identity","channel_uncertain"].includes(flag));
+  return c.kind === "unknown" || c.flags?.some(flag =>
+    ["stale_status","uncertain_channel","incomplete_identity","channel_uncertain","unconfirmed_tail"].includes(flag));
 }
 function row(c) {
   const el = node("article", undefined, "grid call");
@@ -298,8 +300,11 @@ function row(c) {
     channel.firstChild.append(flag);
   }
   const identity = node("div");
-  identity.append(node("b", c.talkgroup ? "TG " + c.talkgroup : mhz(c.hz) + " MHz"));
-  identity.append(node("small", c.talkgroup ? mhz(c.hz) + " MHz" : c.modulation || "—"));
+  if (uncertain(c)) identity.append(node("b", "—"));
+  else {
+    identity.append(node("b", c.talkgroup ? "TG " + c.talkgroup : mhz(c.hz) + " MHz"));
+    identity.append(node("small", c.talkgroup ? mhz(c.hz) + " MHz" : c.modulation || "—"));
+  }
   const actions = node("div", undefined, "actions");
   const mark = button("Bookmark " + title(c), "bookmark", async () => {
     mark.disabled = true;

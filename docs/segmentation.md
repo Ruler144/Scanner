@@ -44,7 +44,15 @@ The optional indicators below are secondary guards, subject to firmware verifica
 6. Keep short pauses together within the end delay, normally 650 ms. After confirmed mute, different explicit active units split the replies. Missing or conflicting units without that evidence clear the stored unit and set `unit_uncertain`. A muted report cannot assign the speaker. A channel change, disconnect, shutdown or 90-second limit ends the current clip.
 7. Capture means an open segment or meaningful audio awaiting decision. Silent packets alone do not count. Uncertainty can remain visible for one second after an ambiguous boundary. Saving and successful persistence are separate writer states.
 
-No poll-based implementation can locate all boundaries. An unseen switch away and back between agreeing reports, an unknown scanner-side audio delay, or a delayed final report at disconnect can defeat correlation. On flush, a recent active report without contrary evidence can still support the pending interval. Verify timing and thresholds against authorized hardware before relying on them.
+### Stopping and reconnecting
+
+An orderly stop, control disconnect or media error releases permitted packets already accepted by the RTP reorder buffer before closing the recording. This uses the same ordering, duplicate rejection, bounded gap padding and packet flags as a normal timeout. The receiver sends these final samples only to the recording path. It then flushes the segment and clears live audio. On shutdown the writer stays open until the receiver has finished. A ready status exclusion takes priority even if control disconnects at the same time. Excluded packets stay discarded. Each retry gets a fresh decoder and inherits the exclusion latch.
+
+At disconnect, shutdown or status expiry, the last report alone cannot establish the identity of subsequent sound. Keep any corroborated prefix. Store the remaining sound with blank identity fields and the flags `uncertain_channel` and `unconfirmed_tail`. Digital silence can finish an open recording without starting a new clip. The last active report can still support the quieter energy threshold. A stable channel can therefore produce a separate unidentified ending. Audio already classified as stale stays unidentified. If the decision window overflows, the last active squelch can still support quiet recording until expiry. The 51-block regression saves all 2,080 corroborated and 6,080 unidentified samples. No amplitude comparison assigns a channel.
+
+For existing archives, an identity marked uncertain or incomplete is masked on read before search, grouping, processing or presentation. Unit-only uncertainty masks just the unit. This preserves the original SQLite evidence. Earlier labels with no uncertainty marker cannot be repaired automatically.
+
+The synthetic 250 ms polling case resolves the 13 blocks received before the second report to TG 121. The next 10 blocks, including all 960 samples after the unseen change at 340 ms, are unidentified. Decisions use received blocks, with up to 20 ms granularity. No waveform comparison determines identity. An unseen switch away and back between agreeing reports, scanner-side delay, or an unread datagram at disconnect can still defeat correlation or cause loss. Verify timing and thresholds against authorized hardware before relying on them.
 
 ### Memory, delay and crash window
 
@@ -59,10 +67,10 @@ While frames flow, a fresh status normally resolves samples on the next poll, ab
 Run the following from the project root.
 
 ```sh
-.venv/bin/python -m unittest tests.test_poll_timing tests.test_segment tests.test_hardware tests.test_integration tests.test_state -v
+.venv/bin/python -m unittest tests.test_receiver_shutdown tests.test_poll_timing tests.test_segment tests.test_hardware tests.test_integration tests.test_state -v
 ```
 
-The independent fixture in `tests/test_poll_timing.py` uses synthetic PCMU, real RTP decoding, status XML, segmentation, the archive writer, SQLite and WAV read-back. The before run of the first eight checks failed seven test methods, including six subcases of the brief reply. The unchanged external diagnostic produced the following marked audio durations after the fix.
+The independent fixture in `tests/test_poll_timing.py` uses synthetic PCMU, real RTP decoding, status XML, segmentation, the archive writer, SQLite and WAV read-back. The before run of the first eight checks failed seven test methods, including six subcases of the brief reply. These results combine the earlier external diagnostic and the current shutdown regressions.
 
 | Case | Saved marker durations and identity |
 | --- | --- |
@@ -72,5 +80,7 @@ The independent fixture in `tests/test_poll_timing.py` uses synthetic PCMU, real
 | Active switch | 160 ms of A plus 100 ms of B isolated together as unknown, final 100 ms of B on TG 222 |
 | Confirmed mute, different units | Separate 200 ms clips on TG 121, units 101 and 202 |
 | Excluded throughout | Live silence and no WAV |
+| Loss before stop at 65 or 101 ms | 320 received voice samples once at either stop, zero during exclusion |
+| Disconnect at 460 ms after matching polls at 0 and 250 ms | 2,080 samples on TG 121, then 1,600 unidentified samples, at both zero and default pre-roll |
 
 The tests also compare full nonzero sample sequences using other markers and varying harmonic signals, exercise dropped polls, reordering across a status boundary, loss, unknown labels, conventional switches, UTC jumps, disconnection and exclusions. The original four-channel test remains as a check of the ideal aligned case. Old synthetic speech inputs at amplitudes 17 and 34 were raised above the new floor, while pre-roll tests deliberately retain quiet noise. The exclusion test now requires explicit clearance and verifies that absent indicators and reconnects do not resume capture. The demo tones and these timing tests make no claim about speech recognition accuracy.
