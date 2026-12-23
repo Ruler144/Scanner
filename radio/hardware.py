@@ -18,6 +18,7 @@ STATUS_PORT = 50536
 PATH = "/au:scanner.au"
 AUDIO_TIMEOUT = 5.0
 CONTROL_TIMEOUT = 3.0
+TEARDOWN_TIMEOUT = 0.5
 POLL_PERIOD = 0.25
 STATUS_TIMEOUT = 0.5
 MAX_HEADER = 4096
@@ -295,9 +296,29 @@ class Control:
         self._send("GET_PARAMETER", self.base + "/")
 
     def close(self) -> None:
-        if self.session:
-            with suppress(OSError):
-                self._send("TEARDOWN", self.base + "/")
+        """Release the scanner's only audio session before closing the socket.
+
+        Closing at once while a reply is unread or on its way makes the kernel
+        reset the connection. The scanner may then never process TEARDOWN, and
+        would refuse the next session. Wait briefly for its answer instead.
+        """
+        if not self.session:
+            return
+        with suppress(OSError):
+            self._send("TEARDOWN", self.base + "/")
+            deadline = monotonic() + TEARDOWN_TIMEOUT
+            answer = b""
+            wanted = f"cseq: {self.cseq}\r\n".encode()
+            while (left := deadline - monotonic()) > 0 and len(answer) <= MAX_HEADER:
+                if not select.select([self.sock], [], [], left)[0]:
+                    break
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    break
+                # An earlier keepalive reply can arrive first. Keep reading.
+                answer += chunk.lower()
+                if wanted in answer and answer.endswith(b"\r\n\r\n"):
+                    break
 
 
 class Hardware:
