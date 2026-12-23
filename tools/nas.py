@@ -115,7 +115,7 @@ def check(volume):
            "This build supports x86-64 processors only, such as the DXP4800 Plus.")
     path = trusted_tree(deploy.PROJECT)
     report(path is None, "Project files are controlled by the administrator",
-           f"Other users could change {path}. Install into a root-owned folder as the guide shows.")
+           f"Other users could change {path}. Repeat step 2 of docs/ugreen.md, including chmod.")
     version = docker("version", "--format", "{{.Server.Version}}")
     report(engine_ready(version), f"Docker Engine {version}",
            f"Docker Engine {version} is too old. Update UGOS and its Docker app to version 28 or newer.")

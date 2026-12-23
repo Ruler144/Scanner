@@ -19,11 +19,11 @@ Paste these lines one at a time. The first signs you in as the administrator and
 
 ```sh
 sudo -i
-umask 022
 mkdir -m 700 /volume1/relay-app
 cd /volume1/relay-app
 curl -fL https://github.com/Ruler144/Scanner/archive/refs/heads/main.tar.gz -o relay.tar.gz
 tar xzf relay.tar.gz --strip-components 1 --no-same-owner --no-same-permissions
+chmod -R go-w .
 ```
 
 Stay signed in as the administrator for steps 3 to 6. Type `exit` when you have finished.
@@ -71,7 +71,7 @@ The first line only saves the addresses. The second applies and tests the firewa
 |---|---|
 | Start again after the NAS restarts | `python3 tools/nas.py start hardware` or `start demo` |
 | Stop, keeping everything | `python3 tools/nas.py stop` |
-| Update | Stop, [back up](backups.md), repeat the `curl` and `tar` lines, then repeat `install` |
+| Update | Stop, [back up](backups.md), repeat the `curl`, `tar` and `chmod` lines, then repeat `install` |
 
 - **After a restart, run the start command.** Firewall rules do not survive a restart. The real scanner mode never starts by itself. The demo does, still blocked from making outgoing connections by its own filter, but without the extra firewall until you run the command.
 - **Recordings stop when their space is full.** Nothing is deleted automatically. The installer sets aside up to 50 GiB, about 38 days of nonstop audio, for real recordings. The demo uses 2 GiB. Change it with `--budget-gib` on the `scanner` command.

@@ -197,7 +197,6 @@ def main():
     args = parser.parse_args()
     if os.geteuid():
         raise SystemExit("Run as root")
-    os.umask(0o022)  # some CI hosts create world-writable folders, which nas.py refuses
     if sh("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=sds-private"):
         raise SystemExit("A Relay installation exists here. Refusing to touch it.")
     with tempfile.TemporaryDirectory(prefix="relay-rehearsal-", dir="/opt") as place:
@@ -209,6 +208,8 @@ def main():
         for name in names:
             (app / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(PROJECT / name, app / name)
+        # As in docs/ugreen.md. Inherited ACLs on the parent can override the umask.
+        sh("chmod", "-R", "go-w", str(app))
         volume.mkdir()
         try:
             rehearse(app, volume, not args.demo_only)
