@@ -19,6 +19,7 @@ Paste these lines one at a time. The first signs you in as the administrator and
 
 ```sh
 sudo -i
+umask 022
 mkdir -m 700 /volume1/relay-app
 cd /volume1/relay-app
 curl -fL https://github.com/Ruler144/Scanner/archive/refs/heads/main.tar.gz -o relay.tar.gz
