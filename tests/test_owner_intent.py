@@ -1,4 +1,5 @@
 """Authenticated owner actions and queue races on disposable synthetic archives."""
+import sqlite3
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -292,3 +293,28 @@ class OwnerQueue(unittest.TestCase):
             with patch.object(self.f.archive, "get", return_value=clip | change):
                 self.assertFalse(self.jobs.transcript(key)["segments"])
         self.assertEqual(self.jobs.transcript(key), saved)
+
+    def test_database_fault_during_confirmation_does_not_strand_the_approval(self):
+        for _ in range(3):
+            self.f.record()
+        enqueue = self.jobs._enqueue
+
+        def failing(after):
+            calls = iter(range(10))
+            def attempt(*args, **kwargs):
+                if next(calls) >= after:
+                    raise sqlite3.OperationalError("synthetic disk fault")
+                return enqueue(*args, **kwargs)
+            return patch.object(self.jobs, "_enqueue", side_effect=attempt)
+
+        # Nothing admitted. The same unexpired approval works after recovery.
+        preview = self.preview()
+        with failing(0), self.assertRaises(sqlite3.OperationalError):
+            self.confirm(preview)
+        self.assertEqual(self.jobs._count(), 0)
+        with failing(1):
+            result = self.confirm(preview)
+        # Partly admitted. Report it, and return the same receipt on replay.
+        self.assertEqual((result["queued"], self.jobs._count()), (1, 1))
+        self.assertEqual(self.confirm(preview), result | {"replayed": True})
+        self.assertEqual(self.confirm(self.preview())["queued"], 2)

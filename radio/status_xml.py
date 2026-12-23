@@ -83,6 +83,12 @@ def _frequency(raw: str) -> int | None:
     return hz if 100_000 <= hz <= 2_000_000_000 else None
 
 
+# Firmware wording is not documented. Match any status word that starts with a
+# known marker, including forms such as AES256, P25_ENC and Encryption. The
+# letter guard keeps ordinary words such as Emergency and Silence clear.
+_CIPHER = re.compile(r"(?<![a-z])(?:enc|scrambl|aes|adp|rc4|des(?![a-z]))")
+
+
 def _encryption(root: Element) -> tuple[bool, bool]:
     clear = False
     for node in root.iter():
@@ -96,7 +102,7 @@ def _encryption(root: Element) -> tuple[bool, bool]:
                         value in {"off", "false", "0", "no", "clear"}):
                     clear = True
             if key.lower() in {"p25status", "status", "d_status", "digitalstatus", "mode"}:
-                if re.search(r"\b(enc|encrypted|scrambled|aes|des)\b", value):
+                if _CIPHER.search(value):
                     return True, False
     return False, clear
 

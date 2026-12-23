@@ -24,11 +24,18 @@ def segments(raw: bytes, duration: float):
     parts = decode(raw).get("transcription")
     require(type(parts) is list and len(parts) <= 512)
     spans = []
+    # The engine clamps an end time to the audio, in whole 10 ms steps, but
+    # can still invent a segment that starts there or later. No audio supports
+    # it, so omit that segment instead of failing the whole transcript.
+    limit = int(duration * 100 + 1e-6) * 10
     for part in parts:
         require(type(part) is dict and type(part.get("offsets")) is dict)
         lo, hi = part["offsets"].get("from"), part["offsets"].get("to")
-        require(type(lo) is int and type(hi) is int and 0 <= lo <= hi <= duration * 1000 + 20)
+        require(type(lo) is int and type(hi) is int and 0 <= lo and 0 <= hi <= duration * 1000 + 20)
         require(type(part.get("text")) is str)
+        if lo >= limit:
+            continue
+        require(lo <= hi)
         words = " ".join(part["text"].split())
         if not words or re.fullmatch(r"\[.*?\]|\(.*?\)", words):
             continue

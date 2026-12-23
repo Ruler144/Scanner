@@ -364,7 +364,7 @@ class Archive:
         # before GROUP BY would force an in-memory sort of every call across
         # 48 hours. Only 501 original groups and 48 masked groups can reach
         # the final merge, including any original blank groups for those hours.
-        bounds = f"state='ready' AND {_HOUR}>=?1 AND {_HOUR}<?2"
+        bounds = f"state='ready' AND {_HOUR}>=:first AND {_HOUR}<:last"
         with self._lock:
             through = self.tail()
             rows = self._db.execute(f"""
@@ -381,7 +381,7 @@ class Archive:
                 SELECT {', '.join(_GROUP)}, sum(clips) AS count, sum(bytes)/16000.0 AS seconds
                 FROM combined
                 GROUP BY 1,2,3,4,5,6,7,8 ORDER BY 1 DESC,2,3,4,5,6,7,8 LIMIT 501
-            """, (end - 48 * 3600, end)).fetchall()
+            """, dict(first=end - 48 * 3600, last=end)).fetchall()
         return [dict(row, through=through, truncated=len(rows) > 500) for row in rows[:500]]
 
     def stats(self, days: int) -> dict:

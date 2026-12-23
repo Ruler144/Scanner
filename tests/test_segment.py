@@ -190,6 +190,17 @@ class SegmentTests(TestCase):
         self.assertEqual(self.clips[1].channel, Channel())
         self.assertEqual(self.clips[1].flags, ("stale_status",))
 
+    def test_encryption_wording_fails_closed(self):
+        xml = ('<ScannerInfo><TGID Name="A" TGID="TGID:12"/>'
+               '<Property Mute="Unmute" P25Status="{}"/></ScannerInfo>')
+        for value in ("ENC", "Encrypted", "Encryption", "Encrypting", "P25_ENC", "P25enc", "AES", "AES256",
+                      "AES-256", "DES", "DES-OFB", "DES3", "3DES", "ADP", "RC4", "Scrambled", "Scrambling"):
+            with self.subTest(value=value):
+                self.assertEqual(parse_status(xml.format(value).encode()).state, "encrypted")
+        for value in ("None", "P25", "DMR", "Clear", "Emergency", "Silence", "Reference", "Description", "Unencrypted"):
+            with self.subTest(value=value):
+                self.assertEqual(parse_status(xml.format(value).encode()).state, "receiving")
+
     def test_encryption_blocks_live_archive_and_pre_roll_even_if_status_lost(self):
         for flag in (b'Encrypted="true"', b'P25Status="ENC"', b'Encryption="AES"'):
             self.seg.status(NORTH.xml(True), 0)

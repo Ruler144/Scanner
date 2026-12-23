@@ -269,9 +269,16 @@ class Jobs:
             self.thread.join()
         with self.lock:
             try:
-                self.fs.cleanup()
+                # An orderly stop is not a failed attempt. Only a crash or a
+                # worker fault may count toward the automatic retry limit.
+                with self.db:
+                    self._suspend()
             finally:
-                self.db.close()
+                # Remove private working copies even if the database failed.
+                try:
+                    self.fs.cleanup()
+                finally:
+                    self.db.close()
 
     def _loop(self):
         while not self.stop.is_set():
@@ -409,11 +416,15 @@ class Jobs:
         return self.db.execute(
             "SELECT * FROM jobs WHERE source=? AND kind='speech'", (key,)).fetchone()
 
-    def _signature(self, clip):
+    def _signature(self, clip, *, legacy=False):
         info = self.archive.path(clip["id"]).lstat()
         check_file(info, MAX_WAV)
+        # Btrfs, LVM and similar volumes can get a new device number on every
+        # mount. That says nothing about the file, so it must not revoke work.
+        # Jobs from earlier releases included it. Keep accepting that form.
+        device = (info.st_dev,) if legacy else ()
         return _digest(self.mode, clip["id"], clip["start"], clip["duration"],
-                       info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_dev, info.st_ino)
+                       info.st_size, info.st_mtime_ns, info.st_ctime_ns, *device, info.st_ino)
 
     def _enqueue(self, clip, *, manual=False, retry=False, expected=None):
         key = clip["id"]
@@ -563,6 +574,14 @@ class Jobs:
                 break
             except CapacityLimit:
                 break
+            except sqlite3.Error:
+                # That entry rolled back. Report what was admitted, or release
+                # the approval so the owner can retry before it expires.
+                if not queued:
+                    with self.lock:
+                        record["busy"] = False
+                    raise
+                break
             except (KeyError, OSError, ValueError):
                 continue
         with self.lock:
@@ -692,7 +711,7 @@ class Jobs:
             signature, separator, evidence = row["payload"].partition(":")
             if separator and evidence != _binding(clip):
                 return None
-            if self._signature(clip) == signature:
+            if self._signature(clip) == signature or self._signature(clip, legacy=True) == signature:
                 return clip
             # A stopped restore changes inode and timestamps. Verify actual
             # content before using any derived text. Never trust metadata alone

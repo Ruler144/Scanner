@@ -313,9 +313,8 @@ class BackupTests(unittest.TestCase):
         self.refused()
 
     def test_unpublished_or_damaged_recordings_and_databases(self):
-        for state in ("pending", "damaged"):
-            execute(self.index, f"UPDATE calls SET state='{state}'")
-            self.refused()
+        execute(self.index, "UPDATE calls SET state='pending'")
+        self.refused()
         execute(self.index, "UPDATE calls SET state='ready'")
         original = self.wav.read_bytes()
         self.wav.unlink()
@@ -327,6 +326,38 @@ class BackupTests(unittest.TestCase):
         execute(self.index, "PRAGMA user_version=2")
         self.refused()
         private(self.index, b"corrupt sqlite")
+        self.refused()
+
+    def test_interrupted_writes_do_not_block_backup_or_restore(self):
+        # Process death at two points: before the WAV exists, and with a
+        # partial header. Startup marks both as damaged.
+        lost, partial = "a"*32, "b"*32
+        for key in (lost, partial):
+            execute(self.index, f"""INSERT INTO calls(id,source,start,kind,name,system,department,site,
+                    talkgroup,unit,hz,modulation,flags,size) VALUES ('{key}','demo',{STAMP},'unknown',
+                    '','','','','','',NULL,'','[]',16044)""")
+        fragment = self.index.parent / (partial + ".wav")
+        private(fragment, b"RIFF\x00")
+        self.refused()  # not yet recovered
+        with closing(Archive(self.data, "demo", 16 << 20, 0)) as archive:
+            self.assertEqual(archive.stats(1)["damaged"], 2)
+        before = contents(self.root)
+        digest = backup.create(self.root, self.snapshot, "demo")
+        backup.restore(self.snapshot, self.restored, "demo", digest)
+        self.assertEqual(contents(self.restored), before)
+        with closing(Archive(self.restored / "demo", "demo", 16 << 20, 0)) as archive:
+            self.assertEqual([row["id"] for row in archive.search()], [self.key])
+            for key in (lost, partial):
+                with self.assertRaises(KeyError):
+                    archive.path(key)
+        # A damaged label must not hide a missing, changed or added file.
+        self.snapshot = self.base / "second"
+        private(fragment, b"RIFF\x00\x00")
+        self.refused()
+        fragment.unlink()
+        self.refused()
+        private(fragment, b"RIFF\x00")
+        private(self.index.parent / (lost + ".wav"), b"unexpected")
         self.refused()
 
     def test_auxiliary_versions_mode_and_audio_must_match(self):

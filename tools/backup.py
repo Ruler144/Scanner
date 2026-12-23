@@ -186,10 +186,22 @@ def _validate(root, mode, hashes):
             flags = json.loads(raw)
             _require(isinstance(flags, list) and all(isinstance(flag, str) for flag in flags)
                      and isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key)
-                     and source == mode and state == "ready" and bookmark in (0, 1)
-                     and isinstance(size, int) and 44 < size <= 0xffffffff and size % 2 == 0,
+                     and source == mode and state in ("ready", "damaged") and bookmark in (0, 1)
+                     and isinstance(size, int) and 0 <= size <= 0xffffffff,
                      "Invalid or unfinished recording in index")
             name = archive / (key + ".wav")
+            if state == "damaged":
+                # Startup recovery records an unusable interrupted write with
+                # its exact remaining size, or zero if no file was created.
+                # Relay never serves it. Preserve it unchanged so that one
+                # power loss cannot block every later backup.
+                if name in recordings:
+                    recordings.remove(name)
+                    _require((root / name).lstat().st_size == size, "Damaged recording size mismatch")
+                else:
+                    _require(size == 0, "Missing damaged recording")
+                continue
+            _require(size > 44 and size % 2 == 0, "Invalid or unfinished recording in index")
             _require(name in recordings, "Missing or duplicate recording")
             recordings.remove(name)
             with _open(root / name) as stream:

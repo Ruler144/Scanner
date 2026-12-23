@@ -4,7 +4,7 @@ Relay is a single-owner browser console and background recorder. **Start with th
 
 ![Desktop monitor displaying fabricated traffic](docs/screenshots/desktop.png)
 
-[390 px phone monitor](docs/screenshots/mobile.png) · [Phone replay](docs/screenshots/replay.png) · [Daily on a phone](docs/screenshots/daily-overview-390.png) · [15-item repair report](docs/repairs.md) · [Test report](docs/testing.md) · [Reliability changes](docs/followup.md) · [Original review](docs/revision.md)
+[390 px phone monitor](docs/screenshots/mobile.png) · [Phone replay](docs/screenshots/replay.png) · [Daily on a phone](docs/screenshots/daily-overview-390.png) · [15-item repair report](docs/repairs.md) · [Independent review](docs/review.md) · [Test report](docs/testing.md) · [Reliability changes](docs/followup.md) · [Original review](docs/revision.md)
 
 ## Try it on a computer
 

@@ -7,6 +7,7 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from radio.archive import Archive
@@ -529,3 +530,44 @@ class JobTests(unittest.TestCase):
         self.clean()
         self.assertEqual(self.jobs.status()["backlog"], 0)
         self.assertEqual(self.jobs.transcript(key)["state"], "failed")
+
+    def test_orderly_restarts_do_not_use_up_attempts(self):
+        key, first = self.begin()
+        for _ in range(3):
+            self.jobs.close()
+            self.clean()
+            self.jobs = self.open()
+            row = self.jobs._speech(key)
+            self.assertEqual((row["state"], row["attempts"], row["token"]), ("pending", 0, ""))
+            self.jobs.tick()
+        job = self.staged()
+        self.assertNotEqual(job["token"], first["token"])
+        self.reply(job)
+        self.jobs.tick()
+        self.assertEqual(self.jobs.transcript(key)["state"], "usable")
+
+    def test_new_device_number_after_remount_keeps_pending_work(self):
+        self.jobs.configure({"mode": "demand"})
+        key = self.record()
+        clip = self.archive.get(key)
+        self.jobs.action(key, "queue")
+        current, legacy = self.jobs._signature(clip), self.jobs._signature(clip, legacy=True)
+        path = self.archive.path(key)
+        info = path.lstat()
+        class Remounted:
+            def lstat(self, **changes):
+                fields = {k: getattr(info, k) for k in dir(info) if k.startswith("st_")}
+                return SimpleNamespace(**fields | {"st_dev": info.st_dev + 1} | changes)
+        with patch.object(self.archive, "path", return_value=Remounted()):
+            self.assertEqual(self.jobs._signature(clip), current)
+            self.assertNotEqual(self.jobs._signature(clip, legacy=True), legacy)
+            self.assertIsNotNone(self.jobs._valid_source(self.jobs._speech(key)))
+            # Another file is still another file.
+            for field in ("st_ino", "st_ctime_ns", "st_mtime_ns"):
+                changed = Remounted().lstat(**{field: getattr(info, field) + 1})
+                with patch.object(Remounted, "lstat", return_value=changed):
+                    self.assertIsNone(self.jobs._valid_source(self.jobs._speech(key)))
+        # Jobs admitted by the previous release stay valid on the same mount.
+        with self.jobs.db as db:
+            db.execute("UPDATE jobs SET payload=replace(payload,?,?)", (current, legacy))
+        self.assertIsNotNone(self.jobs._valid_source(self.jobs._speech(key)))

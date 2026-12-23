@@ -91,6 +91,20 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):
             infer.segments(raw, 0.5)
 
+    def test_segments_beyond_the_audio_do_not_discard_real_speech(self):
+        def spans(duration, *parts):
+            return infer.segments(encode(dict(transcription=[
+                dict(offsets={"from": lo, "to": hi}, text=text) for lo, hi, text in parts])), duration)
+        # whisper.cpp clamps "to" at the end of the audio, but not "from".
+        copy = dict(start=0, end=1, text="copy")
+        self.assertEqual(spans(1.0, (0, 1000, "copy"), (2000, 1000, "invented")), ("ok", [copy]))
+        self.assertEqual(spans(1.005, (0, 1000, "copy"), (1000, 1000, "invented")), ("ok", [copy]))
+        self.assertEqual(spans(1.0, (1000, 1000, "invented")), ("unintelligible", []))
+        # Inconsistent times within the audio still fail closed.
+        for part in ((600, 500, "x"), (500, 500, "x"), (-10, 500, "x"), (0, 1021, "x"), (2000, 3000, "x")):
+            with self.assertRaises(ValueError):
+                spans(1.0, part)
+
     def test_resample_alignment_interpolation_and_exact_duration(self):
         for n in (1, 160, 1280, 8000, 720000):
             data = (struct.pack("<hh", -2000, 1000) * ((n+1)//2))[:n*2]
