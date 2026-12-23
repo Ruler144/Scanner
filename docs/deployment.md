@@ -1,5 +1,7 @@
 # Running on UGOS Pro after the offline trial
 
+**For a UGREEN DXP4800 Plus, start with the [short guide](ugreen.md).** Its tool performs the checks, folders, settings, firewall rules and firewall test of sections 1 to 5 below. This page is the detailed reference and the manual alternative.
+
 These are **future operator steps**. No access policy or firewall here has been tested on your NAS. Start with the local demo in the [README](../README.md). Leave the radio disconnected until the [hardware checks](hardware-checklist.md) and the gates below are ready. If any check fails, keep using the local demo.
 
 ## 1. Check the host and reserve resources

@@ -6,6 +6,8 @@ Relay is a single-owner browser console and background recorder. **Start with th
 
 [390 px phone monitor](docs/screenshots/mobile.png) · [Phone replay](docs/screenshots/replay.png) · [Daily on a phone](docs/screenshots/daily-overview-390.png) · [15-item repair report](docs/repairs.md) · [Independent review](docs/review.md) · [Test report](docs/testing.md) · [Reliability changes](docs/followup.md) · [Original review](docs/revision.md)
 
+**Installing on a UGREEN DXP4800 Plus?** Follow the [UGREEN guide](docs/ugreen.md). One command checks the NAS, installs the simulated demo and closes its network. The real scanner stays off until you turn it on.
+
 ## Try it on a computer
 
 The offline ZIP includes the source and all 23 locked Python wheels for **64-bit x86 Linux**, glibc 2.28 or newer. Use a trusted local machine with Python **3.12**, its venv module and SQLite support. The [audio codec](docs/codec.md) uses portable Python. The installer and dependency locks still target Python 3.12. No Python installation is needed on phones or other browser clients. The recorder host must support POSIX permissions and locking.

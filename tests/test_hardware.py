@@ -97,6 +97,28 @@ class ControlTests(unittest.TestCase):
             with self.assertRaises(ProtocolError):
                 hardware._response(bytearray(invalid), 1)
 
+    def test_close_waits_for_teardown_answer(self):
+        # An early close resets the connection, which can hide TEARDOWN from
+        # the scanner and leave its single audio session occupied.
+        for answers in (True, False):
+            with self.subTest(answers=answers):
+                client, scanner = socket.socketpair()
+                with client, scanner, patch.object(hardware, "TEARDOWN_TIMEOUT", .2):
+                    control = hardware.Control(client, "10.0.0.1")
+                    control.session = "abc"
+                    control.cseq = 6
+                    closed = Event()
+                    worker = Thread(target=lambda: (control.close(), closed.set()), daemon=True)
+                    worker.start()
+                    scanner.settimeout(2)
+                    self.assertTrue(scanner.recv(4096).startswith(b"TEARDOWN "))
+                    scanner.sendall(b"RTSP/1.0 200 OK\r\nCSeq: 6\r\n\r\n")  # late keepalive reply
+                    self.assertFalse(closed.wait(.05))
+                    if answers:
+                        scanner.sendall(b"RTSP/1.0 200 OK\r\nCSeq: 7\r\n\r\n")
+                    self.assertTrue(closed.wait(.1 if answers else 2))
+                    worker.join(2)
+
     def test_reject_control_redirects_and_wrong_audio(self):
         base = "rtsp://10.0.0.1:554/au:scanner.au"
         self.assertEqual(hardware._track(base, SDP), base + "/trackID=1")

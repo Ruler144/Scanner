@@ -48,3 +48,23 @@ jobs:
 
       - name: Check recording and local processing with simulated engines
         run: .venv/bin/python -m tools.check_pipeline
+
+  containers:
+    # A disposable host with cgroup v2 and a real firewall. No scanner or NAS.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install on a rehearsal NAS and record a simulated scanner
+        run: sudo python3 tools/check_nas.py --disposable-host
+
+      - name: Build both images
+        run: |
+          docker build -t sds-private:1-local .
+          docker build -t relay-worker:1-local -f worker/Dockerfile .
+
+      - name: Check isolation, enforced limits and worker outage
+        run: python3 tools/check_containers.py --require-limits

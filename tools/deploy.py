@@ -106,6 +106,23 @@ def require_cgroups(env):
         raise ValueError("No active Docker cgroup driver. Verify resource limits before hardware or AI use.")
 
 
+def compose_runner(mode, config, ai=False):
+    """Return a function running Compose with reviewed files and literal settings only."""
+    excluded = COMMON | HARDWARE | AI | {"DEMO_DATA_DIR", "HARDWARE_DATA_DIR",
+                                        "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS",
+                                        "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"}
+    env = {k: v for k, v in os.environ.items() if k not in excluded and not k.startswith("COMPOSE_")}
+    compose = ["docker", "--host=unix:///var/run/docker.sock", "compose", "--env-file", "/dev/null",
+               "-f", BASE[mode]]
+    if ai:
+        compose += ["-f", "compose.ai.yaml", "--profile", "ai"]
+
+    def run(*args):
+        subprocess.run([*compose, *args], cwd=PROJECT, env={**env, **config}, check=True)
+
+    return run, env
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=BASE)
@@ -115,17 +132,7 @@ def main():
     if args.ai and args.command == "setup":
         parser.error("Set up the owner with the base file alone")
     config = settings(PROJECT, args.mode, args.ai, verify=args.command in {"check", "setup", "up"})
-    excluded = COMMON | HARDWARE | AI | {"DEMO_DATA_DIR", "HARDWARE_DATA_DIR",
-                                        "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_TLS",
-                                        "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"}
-    env = {k: v for k, v in os.environ.items() if k not in excluded and not k.startswith("COMPOSE_")}
-    compose = ["docker", "--host=unix:///var/run/docker.sock", "compose", "--env-file", "/dev/null",
-               "-f", BASE[args.mode]]
-    if args.ai:
-        compose += ["-f", "compose.ai.yaml", "--profile", "ai"]
-
-    def run(*args):
-        subprocess.run([*compose, *args], cwd=PROJECT, env={**env, **config}, check=True)
+    run, env = compose_runner(args.mode, config, args.ai)
 
     if args.command == "setup":
         run("run", "--rm", "--no-deps", "radio", "python", "-B", "-m", "radio", "setup")
