@@ -1,7 +1,7 @@
 """RTP v2, static payload type 0. Exactly one SSRC per RTSP session."""
-import audioop
 import struct
-import sys
+
+from .pcm import decode_ulaw
 
 _HEADER = struct.Struct("!BBHII")
 REORDER = 3
@@ -14,9 +14,16 @@ class RTPStream:
 
     def __init__(self, ssrc: int | None = None) -> None:
         self._ssrc = ssrc
+        self._excluded = False
         self._next: int | None = None
         self._timestamp: int | None = None
         self._pending: dict[int, tuple[int, bytes]] = {}
+
+    def exclude(self, active: bool) -> None:
+        """Drop undecided packets at both edges without resetting replay order."""
+        if self._excluded != active:
+            self._excluded = active
+            self._drain(True, discard=True)
 
     def feed(self, datagram: bytes) -> list[tuple[bytes, bool]]:
         """Return (PCM16 little endian, discontinuity) for each ready packet."""
@@ -48,14 +55,15 @@ class RTPStream:
         distance = (seq - self._next) % (1 << 16)
         if distance >= 1 << 15 or seq in self._pending:
             return []  # other stream, late packet or duplicate
-        self._pending[seq] = ts, datagram[start:n]
+        data = b"\xff" * (n - start) if self._excluded else datagram[start:n]
+        self._pending[seq] = ts, data
         return self._drain(False)
 
     def flush(self) -> list[tuple[bytes, bool]]:
         """Release the tail if no further packets arrive after a loss."""
         return self._drain(True)
 
-    def _drain(self, force: bool) -> list[tuple[bytes, bool]]:
+    def _drain(self, force: bool, discard: bool = False) -> list[tuple[bytes, bool]]:
         frames = []
         while self._pending:
             gap = self._next not in self._pending
@@ -71,9 +79,9 @@ class RTPStream:
             if missing >= 1 << 31:  # replay/overlap. Don't rewind the sample clock.
                 continue
             self._timestamp = (ts + len(data)) % (1 << 32)
-            pcm = audioop.ulaw2lin(data, 2)
-            if sys.byteorder == "big":
-                pcm = audioop.byteswap(pcm, 2)
+            if discard:
+                continue
+            pcm = decode_ulaw(data)
             silence = bytes(2 * min(missing, MAX_PAYLOAD))
             frames.append((silence + pcm, gap or bool(missing)))
         return frames

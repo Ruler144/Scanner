@@ -1,5 +1,5 @@
 # Official CPython Linux/amd64 manifest. Details in docs/dependencies.md.
-FROM python:3.12.16-slim-trixie@sha256:4a68d3169325c47e1bafbb86425220f03fbdff6f079a419e8d39407183288217
+FROM python:3.12.16-slim-trixie@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
 ENV RADIO_DATA=/data
 WORKDIR /app
 COPY requirements.lock ./

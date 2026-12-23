@@ -23,7 +23,7 @@ services:
         max-file: "3"
     volumes:
       - type: bind
-        source: ${RADIO_DATA_DIR:?Choose a new dedicated data directory}
+        source: ${DEMO_DATA_DIR:?Choose a new dedicated data directory}
         target: /data
         bind:
           create_host_path: false

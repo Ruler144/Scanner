@@ -80,7 +80,7 @@ class SegmentTests(TestCase):
         self.clips = []
         self.seg = Segmenter(self.clips.append, .04, .65)
 
-    def frame(self, t, pcm=b"\x11\x00" * 160, gap=False):
+    def frame(self, t, pcm=b"\x11\x04" * 160, gap=False):
         return self.seg.audio(pcm, gap, t, 1_700_000_000 + t)
 
     def test_four_transmissions_end_to_end(self):
@@ -95,6 +95,7 @@ class SegmentTests(TestCase):
             self.seg.status(station.xml(quiet), i * .02)
             pcm, gap = stream.feed(next(examples)[1])[0]
             self.frame(i * .02, bytes(len(pcm)) if quiet else pcm, gap)
+        self.seg.status(HARBOR.xml(), .14)  # corroborate the final block too
         self.seg.flush()
         self.assertEqual(len(self.clips), 4)
         with TemporaryDirectory() as folder:
@@ -125,6 +126,7 @@ class SegmentTests(TestCase):
         self.seg.status(changed.xml(), .02)
         self.assertEqual(self.seg.channel.unit, "")
         self.frame(.02)
+        self.seg.status(changed.xml(), .04)
         self.seg.flush()
         self.assertEqual(len(self.clips), 1)
         self.assertEqual(self.clips[0].flags, ("frequency_changed", "unit_uncertain"))
@@ -135,6 +137,7 @@ class SegmentTests(TestCase):
                                  NORTH.xml().replace(b'TGID="TGID:3401"', b'')]):
             self.seg.status(xml, i * .02)
             self.frame(i * .02)
+        self.seg.status(xml, .06)
         self.seg.flush()
         self.assertEqual(len(self.clips), 3)
         self.assertEqual(self.clips[-1].channel.talkgroup, "")
@@ -142,14 +145,15 @@ class SegmentTests(TestCase):
 
     def test_pre_roll_timing_tail_and_gap(self):
         self.seg.status(NORTH.xml(True), 0)
-        self.frame(0)
-        self.frame(.02, gap=True)
-        self.frame(.04)
+        noise = b"\x11\x00" * 160
+        self.frame(0, noise)
+        self.frame(.02, noise, gap=True)
+        self.frame(.04, noise)
         self.seg.status(NORTH.xml(), .06)
         self.frame(.06)
         self.seg.status(NORTH.xml(True), .08)
-        self.frame(.08)
-        self.frame(.74)
+        self.frame(.08, noise)
+        self.frame(.74, noise)
         self.assertEqual(len(self.clips), 1)
         clip = self.clips[0]
         self.assertAlmostEqual(clip.start, 1_700_000_000.02, places=5)
@@ -163,9 +167,10 @@ class SegmentTests(TestCase):
         self.frame(.02, bytes(320))
         self.seg.status(EAST.xml(), .04)
         self.frame(.04)
+        self.seg.status(EAST.xml(), .06)
         self.seg.flush()
         self.assertEqual(self.clips[0].channel.name, "East Patrol")
-        self.assertEqual(self.clips[0].pcm, bytes(320) + b"\x11\x00" * 160)
+        self.assertEqual(self.clips[0].pcm, bytes(320) + b"\x11\x04" * 160)
 
     def test_status_gaps_do_not_inherit_metadata(self):
         self.seg.status(NORTH.xml(), 1)
@@ -185,6 +190,17 @@ class SegmentTests(TestCase):
         self.assertEqual(self.clips[1].channel, Channel())
         self.assertEqual(self.clips[1].flags, ("stale_status",))
 
+    def test_encryption_wording_fails_closed(self):
+        xml = ('<ScannerInfo><TGID Name="A" TGID="TGID:12"/>'
+               '<Property Mute="Unmute" P25Status="{}"/></ScannerInfo>')
+        for value in ("ENC", "Encrypted", "Encryption", "Encrypting", "P25_ENC", "P25enc", "AES", "AES256",
+                      "AES-256", "DES", "DES-OFB", "DES3", "3DES", "ADP", "RC4", "Scrambled", "Scrambling"):
+            with self.subTest(value=value):
+                self.assertEqual(parse_status(xml.format(value).encode()).state, "encrypted")
+        for value in ("None", "P25", "DMR", "Clear", "Emergency", "Silence", "Reference", "Description", "Unencrypted"):
+            with self.subTest(value=value):
+                self.assertEqual(parse_status(xml.format(value).encode()).state, "receiving")
+
     def test_encryption_blocks_live_archive_and_pre_roll_even_if_status_lost(self):
         for flag in (b'Encrypted="true"', b'P25Status="ENC"', b'Encryption="AES"'):
             self.seg.status(NORTH.xml(True), 0)
@@ -194,7 +210,12 @@ class SegmentTests(TestCase):
             self.assertEqual(self.frame(2), bytes(320))
             self.assertEqual(self.seg.state, "encrypted")
             self.seg.status(NORTH.xml(), 2.1)
-            self.frame(2.1)
+            self.assertEqual(self.frame(2.1), bytes(320))
+            self.seg.flush()
+            self.assertEqual(self.frame(2.2), bytes(320))
+            clear = NORTH.xml().replace(b'Property ', b'Property Encrypted="no" ')
+            self.seg.status(clear, 2.3)
+            self.assertNotEqual(self.frame(2.3), bytes(320))
             self.seg.flush()
             self.assertEqual(len(self.clips[-1].pcm), 320)
         self.assertEqual(len(self.clips), 3)

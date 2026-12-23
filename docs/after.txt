@@ -1,0 +1,35 @@
+
+Control, late alert on same group
+  Live A/B (ms) 200/0   WAVs 1
+  TG 121   unit 101   A/B (ms) 200/0   flags []
+
+Entire 160 ms reply between reports
+  Live A/B (ms) 160/0   WAVs 1
+  TG ?   unit ?   A/B (ms) 160/0   flags ['uncertain_channel']
+
+New group, 100 ms before and after the report
+  Live A/B (ms) 200/0   WAVs 2
+  TG ?   unit ?   A/B (ms) 100/0   flags ['uncertain_channel']
+  TG 222   unit 101   A/B (ms) 100/0   flags []
+
+Active A immediately followed by B, delayed report
+  Live A/B (ms) 160/200   WAVs 2
+  TG ?   unit ?   A/B (ms) 160/100   flags ['uncertain_channel']
+  TG 222   unit 101   A/B (ms) 0/100   flags []
+
+Same group, muted interval, two explicit synthetic unit IDs
+  Live A/B (ms) 200/200   WAVs 2
+  TG 121   unit 101   A/B (ms) 200/0   flags []
+  TG 121   unit 202   A/B (ms) 0/200   flags []
+
+Control, recognized exclusion throughout
+  Live A/B (ms) 0/0   WAVs 0
+
+History using the current browser's non-empty field selection
+  TG ?   group 1   linked 3
+  TG 121   group 1   linked 1
+  TG 222   group 1   linked 1
+
+No status and one second of digital silence
+  State stale   recorder waiting
+  WAVs after flush 0

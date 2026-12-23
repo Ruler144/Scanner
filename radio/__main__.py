@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import auth, egress
 from .config import Config, environment
+from .limits import require_limits
 
 
 def main():
@@ -21,6 +22,9 @@ def main():
     if args.command == "setup":
         if not sys.stdin.isatty():
             raise RuntimeError("Run owner setup in an interactive terminal")
+        from .roots import validate_root
+        validate_root(Path(os.getenv("RADIO_DATA", "/data")), os.getenv("RADIO_MODE", "demo"),
+                      initialize=True)
         password = getpass.getpass("New owner passphrase (at least 15 characters): ")
         if getpass.getpass("Repeat passphrase: ") != password:
             raise ValueError("Passphrases do not match")
@@ -36,7 +40,11 @@ def main():
         host, port = "127.0.0.1", args.port
         print(f"Local simulated calls only. Open {config.origin}/ after startup.", flush=True)
     else:
+        from .roots import validate_root
         config = environment()
+        if config.mode == "hardware" or config.ai:
+            require_limits("radio")
+        validate_root(config.root, config.mode)
         host = "0.0.0.0" if os.getenv("RADIO_CONTAINER") == "1" else "127.0.0.1"
         port = 8080
         auth.Auth(config.root, False)  # fail clearly before attempting to bind

@@ -10,10 +10,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 
-from . import auth
+from . import auth, features
 from .archive import Archive
 from .boundary import Boundary, cookie_name
 from .config import Config
+from .browse import attach as attach_browse
 from .recorder import Recorder
 
 STATIC = Path(__file__).parent / "static"
@@ -56,18 +57,17 @@ def create_app(config: Config) -> FastAPI:
         auth.private_root(directory)
         archive = app.state.archive = Archive(directory, config.mode, config.budget, config.reserve)
         try:
-            receiver = app.state.recorder = Recorder(config, archive)
-            receiver.start()
-            try:
+            app.state.recorder = Recorder(config, archive)
+            with features.services(app.state, directory, config):
                 yield
-            finally:
-                receiver.close()
         finally:
             archive.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False,
                   lifespan=lifespan)
     app.add_middleware(Boundary, config=config)
+    features.attach(app)
+    attach_browse(app, instant)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
@@ -80,7 +80,7 @@ def create_app(config: Config) -> FastAPI:
 
     @app.get("/static/{asset}")
     def asset(asset: str):
-        if asset not in ("app.js", "style.css", "icons.svg", "mark.svg"):
+        if asset not in ("app.js", "browse.js", "daily.js", "ai.js", "daily.css", "style.css", "icons.svg", "mark.svg"):
             raise HTTPException(404)
         return FileResponse(STATIC / asset)
 

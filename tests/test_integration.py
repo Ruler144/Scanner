@@ -18,12 +18,13 @@ from httpx import ASGITransport, AsyncClient
 
 from radio.config import Config
 from radio.demo import CREEK, EAST, HARBOR, NORTH
+from radio.recorder import Recorder
 from radio.web import create_app
 
 ORIGIN = "http://127.0.0.1:18765"
 WRITES = {"Origin": ORIGIN, "X-Console": "1"}
-PCM = b"\x11\x00" * 160
-SECOND = b"\x22\x00" * 160
+PCM = b"\x11\x04" * 160
+SECOND = b"\x22\x04" * 160
 
 
 class ScriptedSource:
@@ -146,6 +147,8 @@ class IntegrationTests(IsolatedAsyncioTestCase):
             self.send("status", NORTH.xml())
             self.send("audio", PCM)
             self.assertEqual((await client.get("/api/status")).json()["state"], "receiving")
+            self.advance(.02)
+            self.send("status", NORTH.xml())
             self.advance(2)
             self.send("status", b"not XML")
             self.send("audio", SECOND, True)
@@ -170,9 +173,30 @@ class IntegrationTests(IsolatedAsyncioTestCase):
             self.assertEqual((state["reconnects"], state["channel"]["name"]), (1, HARBOR.name))
             self.assertEqual(state["channel"]["unit"], "")
             self.assertEqual((await client.get("/api/live")).content, PCM)
+            self.advance(.02)
+            self.send("status", HARBOR.xml())
             self.send("connection", False)
             await self.wait_for(saved=3)
             self.assertEqual((await client.get("/api/calls")).json()[0]["name"], HARBOR.name)
+
+    async def test_unconfirmed_last_block_search_and_playback(self):
+        await self.start()
+        async with self.client() as client:
+            await self.login(client)
+            self.send("status", NORTH.xml())
+            self.send("audio", PCM)
+            self.advance(.02)
+            self.send("connection", False)
+            await self.wait_for(saved=1)
+            for field, value in (("unit", NORTH.unit), ("talkgroup", NORTH.tg)):
+                matches = (await client.get("/api/calls", params={field: value})).json()
+                self.assertEqual(matches, [])
+            row, = (await client.get("/api/calls?kind=unknown")).json()
+            self.assertEqual(set(row["flags"]), {"uncertain_channel", "unconfirmed_tail"})
+            self.assertEqual((row["talkgroup"], row["unit"], row["name"]), ("", "", ""))
+            audio = await client.get("/api/audio/" + row["id"])
+            with wave.open(io.BytesIO(audio.content), "rb") as wav:
+                self.assertEqual(wav.readframes(wav.getnframes()), PCM)
 
     async def test_bounded_queue_and_slow_listener_while_writer_stalls(self):
         await self.start()
@@ -266,12 +290,26 @@ class IntegrationTests(IsolatedAsyncioTestCase):
 
     async def test_real_demo_shutdown_flushes_and_restart_does_not_reseed(self):
         config = Config(self.root, ORIGIN, trial=True, reserve=0)
+        # Stop exactly at a corroborating poll so no following unconfirmed
+        # interval can race the assertion about the saved station's identity.
+        confirmed = Event()
+        report = Recorder.status
+
+        def stop_at_poll(recorder, xml):
+            excluded = report(recorder, xml)
+            if not confirmed.is_set() and recorder.segment.capturing:
+                confirmed.set()
+                recorder.stop.wait(5)
+            return excluded
+
+        self.enterContext(patch.object(Recorder, "status", stop_at_poll))
         self.app = create_app(config)
         async with self.app.router.lifespan_context(self.app):
             # Wait for a genuine demo RTP frame with no browser attached.
             async with asyncio.timeout(5):
-                while not self.app.state.recorder.snapshot()["online"]:
+                while not confirmed.is_set():
                     await asyncio.sleep(0.005)
+            self.assertTrue(self.app.state.recorder.snapshot()["online"])
             async with self.client() as client:
                 headers = await self.login(client)
                 before = (await client.get("/api/calls")).json()

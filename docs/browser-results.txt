@@ -1,0 +1,39 @@
+tools/check_browser.py
+PASS live clock, WAV playback, seek, replay, return to live
+PASS bookmark, authenticated download, filters, history and administration
+PASS mobile layout, playback dock, sign-out, same-origin requests, no page errors
+
+tools/check_browse.py
+PASS 1440px: all 100 IDs exactly once, 0 arrivals, playing, scroll and filters
+PASS 1440px: all 100 IDs exactly once, 1 arrivals, playing, scroll and filters
+PASS 1440px: all 100 IDs exactly once, 49 arrivals, playing, scroll and filters
+PASS 1440px: all 100 IDs exactly once, 50 arrivals, playing, scroll and filters
+PASS 1440px: all 100 IDs exactly once, 51 arrivals, playing, scroll and filters
+PASS 1440px: all 100 IDs exactly once, 117 arrivals, playing, scroll and filters
+PASS 390px: all 100 IDs exactly once, 0 arrivals, playing, scroll and filters
+PASS 390px: all 100 IDs exactly once, 1 arrivals, playing, scroll and filters
+PASS 390px: all 100 IDs exactly once, 49 arrivals, playing, scroll and filters
+PASS 390px: all 100 IDs exactly once, 50 arrivals, playing, scroll and filters
+PASS 390px: all 100 IDs exactly once, 51 arrivals, playing, scroll and filters
+PASS 390px: all 100 IDs exactly once, 117 arrivals, playing, scroll and filters
+PASS exact group membership for blank, 121, 222, voice hops and both Chicago 01:00 hours
+PASS stale response ignored after filter change
+PASS no external requests or browser errors
+
+tools/check_features.py
+PASS synthetic transcript-disabled, 1440 and 390 px
+PASS synthetic daily-disabled, 1440 and 390 px
+PASS loopback TLS owner login, no external requests, private phrases or page errors
+PASS synthetic transcript-pending, 1440 and 390 px
+PASS synthetic transcript-failed, 1440 and 390 px
+PASS synthetic transcript-complete, 1440 and 390 px
+PASS pause/resume, cancel, retry, transcript seek and Return to Live, correction and private search
+PASS synthetic daily-pending, 1440 and 390 px
+PASS synthetic daily-failed, 1440 and 390 px
+PASS synthetic daily-partial, 1440 and 390 px
+PASS synthetic daily-complete, 1440 and 390 px
+PASS system, conventional, unknown, TG, voice hop, exact archive IDs and escaped private text
+PASS partial and full-day coverage, seek, backfill, TG drill-down and derived-only removal
+PASS two authenticated tabs, replaced transcript, 409, retained draft and explicit refresh
+PASS 390/1440 exact identities, uncertain details, revocation, stale approval and bounded range
+PASS loopback TLS owner login, no external requests, private phrases or page errors

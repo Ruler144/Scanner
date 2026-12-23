@@ -1,0 +1,2 @@
+# CMake wheel for the build stage only. Native libraries pinned in worker/Dockerfile.
+cmake==4.1.2 --hash=sha256:7587a2b2ce48df1fd68a68657b6c5a711b467c346812e46dfb9cd996cd6e2352

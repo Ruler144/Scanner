@@ -23,7 +23,7 @@ services:
         max-file: "3"
     volumes:
       - type: bind
-        source: ${RADIO_DATA_DIR:?Choose a new dedicated data directory}
+        source: ${HARDWARE_DATA_DIR:?Choose a new dedicated data directory}
         target: /data
         bind:
           create_host_path: false
@@ -36,6 +36,7 @@ services:
       RETENTION_DAYS: ${RETENTION_DAYS:-30}
       PRE_ROLL_MS: ${PRE_ROLL_MS:-240}
       END_DELAY_MS: ${END_DELAY_MS:-650}
+      RADIO_CLEAR_ONLY_CONFIRMED: ${RADIO_CLEAR_ONLY_CONFIRMED:-no}
       RADIO_FIREWALL_CONFIRMED: ${RADIO_FIREWALL_CONFIRMED:-no}
       SCANNER_IP: ${SCANNER_IP:?One local scanner IPv4 address}
       NAS_LAN_IP: ${NAS_LAN_IP:?One NAS LAN IPv4 address}

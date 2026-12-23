@@ -1,0 +1,50 @@
+name: Relay regression
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch only hash-locked wheels
+        run: |
+          python3.12 --version
+          python3.12 -I -m pip --isolated --disable-pip-version-check --no-cache-dir download \
+            --only-binary=:all: --require-hashes -r dev.lock --dest wheels
+
+      - name: Exercise offline installation
+        run: ./install-offline.sh
+
+      - name: Run synthetic regression tests including Compose and seccomp
+        run: |
+          docker compose version
+          .venv/bin/python - <<'PY'
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover(".")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.testsRun or result.skipped:
+              raise SystemExit("CI requires a nonempty test suite with zero skips")
+          raise SystemExit(not result.wasSuccessful())
+          PY
+
+      - name: Check recording and local processing with simulated engines
+        run: .venv/bin/python -m tools.check_pipeline

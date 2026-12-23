@@ -169,6 +169,7 @@ class Capture:
     def __init__(self):
         self.states = []
         self.frames = []
+        self.drained = []
         self.snapshot = Event()
         self.received = Event()
         self.lost = Event()
@@ -185,6 +186,9 @@ class Capture:
     def audio(self, pcm, gap=False):
         self.frames.append((pcm, gap))
         self.received.set()
+
+    def archive_audio(self, pcm, gap=False):
+        self.drained.append((pcm, gap))
 
 
 LOOP = "127.0.0.1"

@@ -37,7 +37,13 @@ class Auth:
     def __init__(self, root: Path, trial: bool):
         private_root(root)
         self.password = None
-        if not trial:
+        if trial:
+            # The loopback demo must never reopen a protected root, backup or
+            # partially restored copy without authentication. Older trial roots
+            # have exactly one top-level entry and no mode marker.
+            if any(p.name != "demo" or not stat.S_ISDIR(p.lstat().st_mode) for p in root.iterdir()):
+                raise RuntimeError("Use a separate empty directory or an existing local trial")
+        else:
             try:
                 path = root / "owner.hash"
                 info = path.lstat()
