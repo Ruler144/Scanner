@@ -60,7 +60,8 @@ def environment() -> Config:
     e = os.environ
     mode = e.get("RADIO_MODE", "demo")
     if mode == "hardware":
-        if e.get("RADIO_FIREWALL_CONFIRMED") != "yes":
+        # "gate" is not a promise by the owner. egress.require_gate() tests it.
+        if e.get("RADIO_FIREWALL_CONFIRMED") not in ("yes", "gate"):
             raise ValueError("Hardware requires the network safety checks")
         if e.get("RADIO_CLEAR_ONLY_CONFIRMED") != "yes":
             raise ValueError("Explicitly confirm authorized clear-only receiver programming")

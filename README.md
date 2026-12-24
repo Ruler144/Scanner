@@ -6,7 +6,7 @@ Relay is a single-owner browser console and background recorder. **Start with th
 
 [390 px phone monitor](docs/screenshots/mobile.png) · [Phone replay](docs/screenshots/replay.png) · [Daily on a phone](docs/screenshots/daily-overview-390.png) · [15-item repair report](docs/repairs.md) · [Independent review](docs/review.md) · [Test report](docs/testing.md) · [Reliability changes](docs/followup.md) · [Original review](docs/revision.md)
 
-**Installing on a UGREEN DXP4800 Plus?** Follow the [UGREEN guide](docs/ugreen.md). One command checks the NAS, installs the simulated demo and closes its network. The real scanner stays off until you turn it on.
+**Installing on a UGREEN DXP4800 Plus?** Follow the [UGREEN guide](docs/ugreen.md). One command checks the NAS, installs the simulated demo and closes its network. The real scanner stays off until you turn it on. To avoid SSH, [install from the UGREEN Docker app](docs/ugreen-docker-app.md) instead.
 
 ## Try it on a computer
 

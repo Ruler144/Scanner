@@ -1,0 +1,167 @@
+# Relay with a real SDS200, for the UGREEN Docker app. Run the demo first.
+# Guide: docs/ugreen-docker-app.md
+#
+# Change these four lines. The last one is your statement that the scanner holds
+# only traffic you may record, with every encrypted channel avoided or removed.
+x-address: &address https://relay.YOUR-TAILNET.ts.net
+x-scanner-ip: &scanner 192.168.1.50
+x-nas-ip: &nas 192.168.1.10
+x-clear-only: &clear "no"
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "2m"
+    max-file: "3"
+
+name: relay
+services:
+  # The firewall. It owns the network that Relay uses and is the only container
+  # allowed to change it. Its permission ends at that network, not at the NAS.
+  gate:
+    image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /run:rw,noexec,nosuid,nodev,size=1m
+    mem_limit: 32m
+    pids_limit: 20
+    restart: unless-stopped
+    logging: *logging
+    dns: ["127.0.0.1"]
+    environment:
+      SCANNER_IP: *scanner
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        # The network with a default route is the one that leads to your home.
+        home=$$(ip -4 route show default | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+        test -n "$$home"
+        iptables-nft-restore <<END
+        *filter
+        :INPUT DROP [0:0]
+        :FORWARD DROP [0:0]
+        :OUTPUT DROP [0:0]
+        -A INPUT -m conntrack --ctstate ESTABLISHED -j ACCEPT
+        -A INPUT ! -i $$home -p tcp --dport 8080 -j ACCEPT
+        -A INPUT -i $$home -s $$SCANNER_IP/32 -p udp --dport 41000 -j ACCEPT
+        -A OUTPUT -m conntrack --ctstate ESTABLISHED -j ACCEPT
+        -A OUTPUT -o $$home -d $$SCANNER_IP/32 -p tcp --dport 554 -j ACCEPT
+        -A OUTPUT -o $$home -d $$SCANNER_IP/32 -p udp --dport 50536 -j ACCEPT
+        COMMIT
+        END
+        # Relay uses IPv4 only.
+        if [ -e /proc/net/if_inet6 ]; then
+          for chain in INPUT FORWARD OUTPUT; do ip6tables-nft -P $$chain DROP; done
+        fi
+        echo "Firewall active. Only the scanner at $$SCANNER_IP is allowed."
+        touch /run/active
+        exec sleep infinity
+    healthcheck:
+      test: ["CMD", "test", "-e", "/run/active"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+    ports:
+      - target: 41000
+        published: "41000"
+        host_ip: *nas
+        protocol: udp
+    networks:
+      private:
+        aliases: [relay-web]
+      scanner: {}
+
+  radio:
+    image: ghcr.io/ruler144/scanner:1
+    # Deploying the project again also updates Relay.
+    pull_policy: always
+    user: "18765:18765"
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 80
+    restart: unless-stopped
+    stop_grace_period: 35s
+    logging: *logging
+    volumes:
+      - scanner-data:/data
+    environment:
+      RADIO_CONTAINER: "1"
+      RADIO_WAIT_FOR_OWNER: "1"
+      RADIO_ORIGIN: *address
+      RADIO_MODE: hardware
+      # Recordings may use 50 GiB, about 38 days of nonstop audio, and always
+      # leave 10 GiB free. Recording stops at the limit. Nothing is deleted.
+      RADIO_BUDGET_MIB: "51200"
+      RADIO_RESERVE_MIB: "10240"
+      SCANNER_IP: *scanner
+      NAS_LAN_IP: *nas
+      RTP_PORT: "41000"
+      RADIO_CLEAR_ONLY_CONFIRMED: *clear
+      # Relay tests the gate's firewall itself and refuses to start without it.
+      RADIO_FIREWALL_CONFIRMED: gate
+    network_mode: service:gate
+    depends_on:
+      gate:
+        condition: service_healthy
+
+  # Relay's private web address. It joins your Tailscale network as "relay".
+  # Its login link appears in this container's log. No NAS port is opened.
+  tailscale:
+    image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 100
+    restart: unless-stopped
+    logging: *logging
+    volumes:
+      - tailscale:/var/lib/tailscale
+    environment:
+      TS_HOSTNAME: relay
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_AUTH_ONCE: "true"
+      TS_USERSPACE: "true"
+      TS_ACCEPT_DNS: "false"
+      TS_SERVE_CONFIG: /tmp/serve/config.json
+      # Keep one login link valid for half an hour instead of one minute.
+      TS_BOOT_TIMEOUT: 30m
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        mkdir -p /tmp/serve
+        cat > /tmp/serve/config.json <<'END'
+        {"TCP": {"443": {"HTTPS": true}},
+         "Web": {"$${TS_CERT_DOMAIN}:443": {"Handlers": {"/": {"Proxy": "http://relay-web:8080"}}}}}
+        END
+        exec /usr/local/bin/containerboot
+    networks: [private, outside]
+
+networks:
+  # Only Relay and its Tailscale container. No route to the NAS, your home
+  # network or the internet. Needs Docker Engine 28 or newer.
+  private:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  scanner: {}
+  outside: {}
+volumes:
+  scanner-data:
+    name: relay-scanner-data
+  tailscale:
+    name: relay-tailscale

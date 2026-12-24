@@ -5,6 +5,25 @@ import sys
 from .config import Config
 
 
+def require_gate(config: Config, nas: str):
+    """Prove that the kernel firewall in this network namespace refuses strangers.
+
+    A packet dropped on output fails at once with EPERM. Without the rules the
+    same send succeeds, or fails with another error. Port 9 is the discard port
+    and 192.0.2.1 is reserved for documentation, so a missing firewall is found
+    without contacting a service. Call this before any other network restriction.
+    """
+    for address in ("192.0.2.1", nas, config.ip):
+        with socket.socket(type=socket.SOCK_DGRAM) as probe:
+            try:
+                probe.sendto(b"", (address, 9))
+            except PermissionError:
+                continue
+            except OSError:
+                pass
+        raise RuntimeError("The gate container's firewall is not active. The scanner was not contacted.")
+
+
 def install(config: Config):
     allowed = set()
     if config.mode == "hardware":

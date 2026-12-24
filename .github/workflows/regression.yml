@@ -68,3 +68,33 @@ jobs:
 
       - name: Check isolation, enforced limits and worker outage
         run: python3 tools/check_containers.py --require-limits
+
+      - name: Rehearse the projects for the UGREEN Docker app
+        run: sudo python3 -m tools.check_docker_app --disposable-host
+
+  publish:
+    # The image that nas/*.yaml downloads. Only tested code from main.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [synthetic, containers]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and publish the recorder image
+        env:
+          TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/ruler144/scanner
+        run: |
+          docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE:1" -t "$IMAGE:$GITHUB_SHA" .
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:1"
+          docker logout ghcr.io
+          docker image inspect --format '{{join .RepoDigests "\n"}}' "$IMAGE:1" >> "$GITHUB_STEP_SUMMARY"
