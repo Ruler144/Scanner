@@ -17,9 +17,15 @@ The `containers` job uses its own disposable runner with Docker, cgroup v2 and i
 2. It builds both images from their pinned sources, including the native speech and selection programs.
 3. [The container check](../tools/check_containers.py) runs with `--require-limits`, so the job fails unless the kernel enforces every CPU, memory, swap and process limit. No model weights are used.
 
+4. [The Docker app rehearsal](../tools/check_docker_app.py) deploys the two [paste-in projects](../nas) exactly as the [guide](ugreen-docker-app.md) describes, changing only the lines it names. It sets the passphrase in the container, checks that the demo has no route out, redeploys it, then records the simulated scanner through the `gate` container. It proves that other devices are refused in both directions and that Relay will not start when the gate's firewall is off. It asks Tailscale's server for a login link but never signs in.
+
+## Published image
+
+After both jobs pass on `main`, and only there, the `publish` job builds the recorder image again and uploads it to `ghcr.io/ruler144/scanner` with the tags `1` and the commit ID. It is the only job with write access, limited to packages. It contains the public source and its pinned packages, with no settings, passphrase or recordings. The run summary shows the image digest. Add `@sha256:...` to the image line of a pasted file to accept only that exact build.
+
 ## Trust and privacy
 
-The job uses `pull_request`, a read-only repository token and no stored checkout credentials. It requests no repository secrets, deployment environment or private network access. It has no artifact upload or dependency cache. GitHub retains job logs, which may be public. Keep real configuration, recordings, archives, passwords, model files and transcripts out of the repository and logs.
+The test jobs use `pull_request`, a read-only repository token and no stored checkout credentials. It requests no repository secrets, deployment environment or private network access. It has no artifact upload or dependency cache. GitHub retains job logs, which may be public. Keep real configuration, recordings, archives, passwords, model files and transcripts out of the repository and logs.
 
 GitHub-hosted runners have network access. A proposed change can execute arbitrary code, including changes to tests or the workflow. Review external contributions before approving runs. Keep this job off self-hosted runners and networks that can reach the scanner or NAS.
 

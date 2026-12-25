@@ -5,11 +5,25 @@ import logging
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 from . import auth, egress
 from .config import Config, environment
 from .limits import require_limits
+
+
+def wait_for_owner(root: Path):
+    """Idle without opening a port until setup, run in this container, has finished."""
+    owner = root / "owner.hash"
+    if owner.exists():
+        return
+    print("Relay is waiting for its owner passphrase. Open this container's terminal and run:\n"
+          "  python -m radio setup", flush=True)
+    # Setup creates the file and then fills it.
+    while not (owner.exists() and owner.stat().st_size):
+        time.sleep(1)
+    print("Owner found. Starting Relay.", flush=True)
 
 
 def main():
@@ -44,6 +58,10 @@ def main():
         config = environment()
         if config.mode == "hardware" or config.ai:
             require_limits("radio")
+        if os.getenv("RADIO_FIREWALL_CONFIRMED") == "gate" and config.mode == "hardware":
+            egress.require_gate(config, os.environ["NAS_LAN_IP"])
+        if os.getenv("RADIO_WAIT_FOR_OWNER") == "1":
+            wait_for_owner(config.root)
         validate_root(config.root, config.mode)
         host = "0.0.0.0" if os.getenv("RADIO_CONTAINER") == "1" else "127.0.0.1"
         port = 8080

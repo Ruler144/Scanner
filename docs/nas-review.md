@@ -35,3 +35,18 @@ The firewall tool only rewrites its own chains, `RELAY-FORWARD` and `RELAY-INPUT
 - The physical SDS200, its timing, and whether it sends audio while quiet.
 - Real speech models and their accuracy, and load beside Jellyfin.
 - Firewall rules are not restored by a restart. Run the start command again.
+
+## Installing without SSH, 2026-12-24
+
+| Change | Why | Test |
+|---|---|---|
+| New `nas/relay-demo.yaml` and `nas/relay-scanner.yaml`, with a [guide](ugreen-docker-app.md) | The Docker app can deploy a pasted project but cannot prepare folders or firewall rules. | `test_docker_app.py`, `tools/check_docker_app.py` |
+| A `gate` container owns the scanner network and its firewall. The recorder joins that network without permission to change it. | Replaces the host rules and returns after a restart. | `tools/check_docker_app.py` |
+| `radio/egress.py` tests the gate before the scanner is contacted. `RADIO_FIREWALL_CONFIRMED=gate` selects this test. | A setting alone cannot show that the rules exist. | `StartupGuards` |
+| `RADIO_WAIT_FOR_OWNER=1` makes the recorder wait, with no open port, until setup has run in its container | The passphrase never appears in the pasted file. Without this setting, a missing owner still stops startup. | `StartupGuards`, `tools/check_docker_app.py` |
+| The image contains an empty private `/data` | New Docker volumes copy its owner and permissions. | `tools/check_docker_app.py` |
+| The `publish` job in GitHub Actions | A build on the NAS would need Git and Docker's build plugin, which UGOS may lack. | Runs only on `main` |
+
+**Checked by hand, 2026-12-24.** With a stand-in Tailscale server, the login link appeared in the log, the device joined and stayed joined after a restart, and a second device reached Relay by name through it. Relay refused that request because it was not HTTPS, as intended. All three containers of a shared-network project returned after three restarts of the Docker service.
+
+**Not tested.** The UGREEN Docker app itself, including its terminal and how it shows logs. A real Tailscale certificate and sign-in over HTTPS. A full NAS restart. The real scanner.

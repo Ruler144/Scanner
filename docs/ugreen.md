@@ -1,5 +1,7 @@
 # Install on a UGREEN DXP4800 Plus
 
+**Prefer not to use SSH?** Follow [Install from the UGREEN Docker app](ugreen-docker-app.md) instead. Use one guide or the other, not both.
+
 About 20 minutes. You install the **simulated demo** first. It makes fake calls, so you can check sign-in, playback and phone access. Nothing contacts your scanner until step 6.
 
 You need UGOS Pro up to date, its **Docker** app installed from App Center, and Tailscale running on the NAS and your phone. UGREEN has a [Tailscale setup article](https://support.ugnas.com/detail/article/en-US/622).

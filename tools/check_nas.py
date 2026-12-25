@@ -5,6 +5,7 @@ a virtual cable, so Docker's port mapping and the real firewall rules are used.
 Never run this on a NAS. It creates and deletes its own installation.
 """
 import argparse
+from contextlib import contextmanager
 import http.client
 import json
 import os
@@ -60,7 +61,8 @@ def interactive(command, cwd, answers, timeout=900):
 
 
 class Client:
-    def __init__(self, password):
+    def __init__(self, password, connect=lambda: http.client.HTTPConnection("127.0.0.1", 18765, timeout=10)):
+        self.connect = connect
         self.cookie = self.csrf = ""
         status, headers, body = self.request("login", dict(password=password))
         assert status == 200, status
@@ -68,7 +70,7 @@ class Client:
         self.csrf = body["csrf"]
 
     def request(self, path, body=None):
-        conn = http.client.HTTPConnection("127.0.0.1", 18765, timeout=10)
+        conn = self.connect()
         headers = {"Host": ORIGIN.removeprefix("https://"), "X-Forwarded-Proto": "https"}
         if self.cookie:
             headers["Cookie"] = self.cookie
@@ -99,6 +101,40 @@ def wait(condition, seconds, text):
     raise AssertionError(text)
 
 
+@contextmanager
+def simulated_scanner(app, folder):
+    """A scanner and a second device on a private LAN of their own."""
+    sh("ip", "netns", "add", SPACE)
+    sh("ip", "link", "add", "relay-nas", "type", "veth", "peer", "name", "relay-sds", "netns", SPACE)
+    sh("ip", "addr", "add", NAS + "/24", "dev", "relay-nas")
+    sh("ip", "link", "set", "relay-nas", "up")
+    for address in (SCANNER, STRANGER):
+        sh("ip", "-n", SPACE, "addr", "add", address + "/24", "dev", "relay-sds")
+    sh("ip", "-n", SPACE, "link", "set", "relay-sds", "up")
+    log = folder / "simulator.log"
+    with log.open("w") as stream:
+        simulator = subprocess.Popen(["ip", "netns", "exec", SPACE, sys.executable, "-B",
+                                      str(app / "tools/sim_scanner.py"), SCANNER], stdout=stream, stderr=stream)
+    try:
+        wait(lambda: "READY" in log.read_text(), 10, "Simulator did not start")
+        yield log
+    finally:
+        simulator.terminate()
+        simulator.wait()
+        print(log.read_text())
+
+
+def stranger(code, *args):
+    """Run Python as another device on the scanner's LAN."""
+    return subprocess.run(["ip", "netns", "exec", SPACE, sys.executable, "-c", code, *map(str, args)]).returncode
+
+
+SEND_AUDIO = ("import socket,sys; s=socket.socket(type=socket.SOCK_DGRAM); s.bind((sys.argv[1],0)); "
+              "s.sendto(b'x'*172,(sys.argv[2],41000))")
+REACHES = ("import socket,sys; s=socket.socket(); s.settimeout(2); "
+           "sys.exit(s.connect_ex((sys.argv[1],int(sys.argv[2])))==0)")
+
+
 def refused_audio():
     for line in sh("iptables", "-n", "-v", "-x", "-L", "RELAY-FORWARD").splitlines():
         if " DROP " in line:
@@ -127,19 +163,7 @@ def rehearse(app, volume, hardware):
     if not hardware:
         return
 
-    sh("ip", "netns", "add", SPACE)
-    sh("ip", "link", "add", "relay-nas", "type", "veth", "peer", "name", "relay-sds", "netns", SPACE)
-    sh("ip", "addr", "add", NAS + "/24", "dev", "relay-nas")
-    sh("ip", "link", "set", "relay-nas", "up")
-    for address in (SCANNER, STRANGER):
-        sh("ip", "-n", SPACE, "addr", "add", address + "/24", "dev", "relay-sds")
-    sh("ip", "-n", SPACE, "link", "set", "relay-sds", "up")
-    log = volume / "simulator.log"
-    with log.open("w") as stream:
-        simulator = subprocess.Popen(["ip", "netns", "exec", SPACE, sys.executable, "-B",
-                                      str(app / "tools/sim_scanner.py"), SCANNER], stdout=stream, stderr=stream)
-    try:
-        wait(lambda: "READY" in log.read_text(), 10, "Simulator did not start")
+    with simulated_scanner(app, volume) as log:
         interactive([*nas, "scanner", "--scanner-ip", SCANNER, "--nas-ip", NAS], app, [])
         assert "CONNECTED" not in log.read_text()
         interactive([*nas, "start", "hardware"], app, prompts(second) + [("Type CLEAR ONLY", "CLEAR ONLY")])
@@ -150,15 +174,10 @@ def rehearse(app, volume, hardware):
         assert names & {"North Dispatch", "East Patrol", "Creek Rescue"}, names
         print("PASS simulated scanner recorded through Docker and the firewall:", sorted(names), flush=True)
         before = refused_audio()
-        sh("ip", "netns", "exec", SPACE, sys.executable, "-c",
-           "import socket,sys; s=socket.socket(type=socket.SOCK_DGRAM); s.bind((sys.argv[1],0)); "
-           "s.sendto(b'x'*172,(sys.argv[2],41000))", STRANGER, NAS)
+        assert stranger(SEND_AUDIO, STRANGER, NAS) == 0
         wait(lambda: refused_audio() > before, 5, "Another LAN device was not refused")
         for port in (18765, 8080):
-            reached = subprocess.run(["ip", "netns", "exec", SPACE, sys.executable, "-c",
-                                      "import socket,sys; s=socket.socket(); s.settimeout(2); "
-                                      "sys.exit(s.connect_ex((sys.argv[1],int(sys.argv[2])))==0)", NAS, str(port)])
-            assert reached.returncode == 0, f"LAN reached port {port}"
+            assert stranger(REACHES, NAS, port) == 0, f"LAN reached port {port}"
         # A separate process in the container lacks the app's own socket filter,
         # so only the firewall can stop it from reaching the rest of the LAN.
         before = refused_audio()
@@ -170,10 +189,6 @@ def rehearse(app, volume, hardware):
         interactive([*nas, "stop"], app, [])
         wait(lambda: "TEARDOWN" in log.read_text(), 5, "Scanner session was not released")
         print("PASS scanner session released on stop", flush=True)
-    finally:
-        simulator.terminate()
-        simulator.wait()
-        print(log.read_text())
 
 
 def clean():

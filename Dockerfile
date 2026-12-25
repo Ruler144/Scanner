@@ -10,7 +10,9 @@ RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
     && python -m pip --disable-pip-version-check check
 COPY radio/*.py ./radio/
 COPY radio/static/ ./radio/static/
-RUN chmod -R a=rX /app
+RUN chmod -R a=rX /app \
+    && install -d -m 0700 -o 18765 -g 18765 /data
+# A new named volume copies the owner and mode of /data. Bind mounts ignore them.
 USER 18765:18765
 EXPOSE 8080
 CMD ["python", "-B", "-u", "-m", "radio", "serve"]
