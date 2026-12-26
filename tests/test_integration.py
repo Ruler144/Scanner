@@ -1,9 +1,17 @@
 """Real ASGI sessions, receiver and writer threads, and a temporary local archive.
 
-The transport calls the app in-process. No network listener or radio is needed.
+ASGI tests use in-process transport. The CLI check listens only on loopback.
 """
 import asyncio
+import http.client
 import io
+import os
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
 import wave
 from concurrent.futures import Future
 from datetime import datetime
@@ -11,7 +19,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
 from threading import Event
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
 from httpx import ASGITransport, AsyncClient
@@ -370,3 +378,45 @@ class IntegrationTests(IsolatedAsyncioTestCase):
             self.assertTrue(after[0]["duration"] > 0)
             bookmarks = (await client.get("/api/calls?bookmarked=true")).json()
             self.assertEqual([row["id"] for row in bookmarks], [chosen])
+
+
+class DemoProcess(TestCase):
+    def test_ctrl_c_closes_without_traceback_or_unpublished_wavs(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = os.environ | {"PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+        with subprocess.Popen([sys.executable, "-B", "-m", "radio", "demo", "--port", str(port)],
+                              cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                deadline = time.monotonic() + 15
+                while True:
+                    client = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                    try:
+                        client.request("GET", "/")
+                        self.assertEqual(client.getresponse().status, 200)
+                        break
+                    except ConnectionRefusedError:
+                        if proc.poll() is not None or time.monotonic() >= deadline:
+                            self.fail("Loopback demo did not start")
+                        time.sleep(.05)
+                    finally:
+                        client.close()
+                proc.send_signal(signal.SIGINT)
+                _, errors = proc.communicate(timeout=20)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+            self.assertNotIn(b"Traceback", errors)
+            self.assertEqual(proc.returncode, 130)
+        archive = root / ".radio-demo" / "demo" / "archive"
+        db = sqlite3.connect((archive / "index.sqlite3").as_uri() + "?mode=ro", uri=True)
+        try:
+            self.assertEqual(db.execute("PRAGMA quick_check").fetchone(), ("ok",))
+            rows = db.execute("SELECT id,state FROM calls").fetchall()
+            self.assertTrue(rows)
+            self.assertTrue(all(state == "ready" for _, state in rows))
+            self.assertEqual({key for key, _ in rows}, {p.stem for p in archive.glob("*.wav")})
+        finally:
+            db.close()

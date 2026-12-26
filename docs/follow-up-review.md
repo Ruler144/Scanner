@@ -49,7 +49,7 @@ Switching modes, dropping AI or restarting with an orphan now stops the previous
 | Area | Paths |
 | --- | --- |
 | API and UI | `radio/features.py`, `radio/jobs.py`, `radio/static/ai.js` |
-| Storage and recording | `radio/archive.py`, `radio/recorder.py`, `radio/web.py` |
+| Storage and recording | `radio/__main__.py`, `radio/archive.py`, `radio/recorder.py`, `radio/web.py` |
 | Configuration and lifecycle | `radio/config.py`, `tools/deploy.py`, `tools/nas.py` |
 | Test support and regressions | `tests/actions.py`, `tests/test_backup.py`, `tests/test_daily_repairs.py`, `tests/test_feature_access.py`, `tests/test_integration.py`, `tests/test_jobs.py`, `tests/test_nas.py`, `tests/test_owner_intent.py`, `tests/test_reliability.py`, `tests/test_selector_integrity.py` |
 | Verification | `tools/check_features.py`, `tools/check_lifecycle.py`, `tools/check_pipeline.py`, `.github/workflows/regression.yml` |
@@ -64,10 +64,10 @@ The original checkout passed 314 tests in 49.517 seconds. Before implementation,
 | Check | Final result |
 | --- | --- |
 | Offline install and pip check | Passed with the existing hash-locked wheels on Linux x86-64, Python 3.12.14 |
-| `python -m unittest discover -v` | **331 passed, 0 failed, 0 errors, 0 skipped** in 74.962 seconds. Matched all 314 original method names and added 17 |
+| `python -m unittest discover -v` | **332 passed, 0 failed, 0 errors, 0 skipped** in 59.864 seconds. Matched all 314 original method names and added 18 |
 | Recording and scanner simulation | Included in discovery. 13 hardware protocol tests including loopback status, RTSP and RTP, plus 11 receiver shutdown tests. No physical device |
 | Backup and restore | 21 backup tests in discovery. Separate `tools/check_restore.py` passed synthetic snapshot save, upgrade and rollback using local prior and candidate images |
-| `python -m tools.check_pipeline` | Passed. Simulated 60 seconds of speech, 1.360 seconds in the handoff loop, 23,084 KiB peak process RSS. Backlog 60 → 70 → 60 → 0. Ten additional calls saved with zero drops and zero write errors. Four batches and four linked excerpts |
+| `python -m tools.check_pipeline` | Passed. Simulated 60 seconds of speech, 1.226 seconds in the handoff loop, 23,212 KiB peak process RSS. Backlog 60 → 70 → 60 → 0. Ten additional calls saved with zero drops and zero write errors. Four batches and four linked excerpts |
 | `python tools/check_browser.py` | Passed live audio UI, seek, replay, bookmark, download, filters, history, admin, mobile dock and sign-out |
 | `python tools/check_browse.py` | Passed 390 and 1440 px layouts, pagination with arrivals, DST groups and stale responses |
 | `python tools/check_features.py` | Passed authenticated local TLS, two-tab edit/removal/retry conflicts, draft retention, AI controls, scoped backfill and daily evidence at 390 and 1440 px. Browser scripts ran in disposable copies using Chromium 156 |
@@ -76,7 +76,9 @@ The original checkout passed 314 tests in 49.517 seconds. Before implementation,
 | `python tools/check_containers.py` | Passed the supported isolation and mount checks in all four configurations. Actual non-AI demo startup, authentication boundary and shutdown exercised. Both services refused AI startup when limits were unavailable. Live AI outage scenario skipped |
 | CI and source integrity | [Upstream run 51691005529](https://github.com/Ruler144/Scanner/actions/runs/51691005529) succeeded on the base commit. Parsed the workflow and verified the sole change is the isolated lifecycle step after image builds. Local equivalent exercised with an image override. No hosted run on this branch. `git diff --check` passed |
 
-The local test image copied this checkout's application and static assets over a cached recorder runtime with Python 3.12.16 using a network-disabled build. Worker diagnostics used an existing cached worker image. No clean registry rebuild or publication was attempted. The lifecycle fixture overrides the entrypoint and uses no actual scheduler or model. The real demo and simulated-engine pipeline are separate checks. Early test harness runs exposed an intentionally disabled Remove button during draft editing and old ready messages in restarted containers. The tests now exercise draft conflicts and removal separately and check readiness since the current start. Application protections stayed enabled.
+The local test image copied the application and static assets at 36f2a96 (before the final Ctrl+C handler) over a cached recorder runtime with Python 3.12.16 using a network-disabled build. Worker diagnostics used an existing cached worker image. No clean registry rebuild or publication was attempted. The lifecycle fixture overrides the entrypoint and uses no actual scheduler or model. The real demo and simulated-engine pipeline are separate checks. Early test harness runs exposed an intentionally disabled Remove button during draft editing and old ready messages in restarted containers. The tests now exercise draft conflicts and removal separately and check readiness since the current start. Application protections stayed enabled.
+
+**Additional shutdown check.** The initial bundle smoke test exposed a traceback when Uvicorn replayed Ctrl+C after shutdown. The new `DemoProcess` regression reproduced it on the original commit. The CLI now exits with conventional interrupt status 130 without printing the traceback. The test starts the actual loopback demo, waits for HTTP 200, sends SIGINT, inspects stderr and checks SQLite integrity, published rows and WAV membership after exit. SIGTERM handling is unchanged. The terminal test and loopback browser check were repeated after this change. The isolated container diagnostics predate this CLI-only change.
 
 ## Reliability and security review
 
