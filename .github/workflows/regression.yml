@@ -66,6 +66,9 @@ jobs:
           docker build -t sds-private:1-local .
           docker build -t relay-worker:1-local -f worker/Dockerfile .
 
+      - name: Exercise NAS stop on isolated synthetic Compose services
+        run: python3 -m tools.check_lifecycle
+
       - name: Check isolation, enforced limits and worker outage
         run: python3 tools/check_containers.py --require-limits
 

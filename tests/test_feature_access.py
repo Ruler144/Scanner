@@ -21,6 +21,7 @@ from radio.jobs import Jobs
 from radio.model import Channel, Clip
 from radio.recorder import Recorder
 from radio.web import create_app
+from tests.actions import expected
 from tests.test_jobs import exchange, private
 from tests.test_security import COOKIE, ORIGIN, PROXY, WRITES
 
@@ -92,6 +93,12 @@ class FeatureAccess(unittest.TestCase):
             return result.content
         return result.json()
 
+    def act(self, action, *, seen=None, path=None, code=200):
+        path = path or self.path
+        if seen is None:
+            seen = self.api(path)
+        return self.api(path, dict(action=action, **expected(seen)), code)
+
     def routes(self):
         return [
             ("ai", None), (self.path, None), (self.download, None),
@@ -101,7 +108,7 @@ class FeatureAccess(unittest.TestCase):
             ("ai/schedule", {"enabled": True, "clock": "00:15"}),
             ("ai/backfill", RANGE | {"confirm": True}),
             ("browse", {"filters": {"phrase": PHRASE}}),
-            (self.path, {"action": "remove"}),
+            (self.path, {"action": "remove", "state": "usable", "revision": "a"*64}),
             (self.path + "/edit", {"segment": 0, "text": PHRASE, "revision": "a"*64}),
         ]
 
@@ -164,7 +171,7 @@ class FeatureAccess(unittest.TestCase):
         self.api("daily/generate", {"day": DAY}, 409)  # no verified model
         for flag in ("encrypted", "excluded", "unauthorized"):
             key = self.state.archive.save(Clip(START, Channel(), (flag,), bytes(320)))
-            self.api("transcript/" + key, {"action": "queue"}, 422)
+            self.act("queue", path="transcript/" + key, code=422)
         self.assertEqual(self.api("ai/backfill", RANGE)["count"], 1)
         self.assertEqual(self.api("ai")["backlog"], 0)
         self.assertFalse(list(self.inbox.glob("*.wav")))
@@ -201,7 +208,7 @@ class FeatureAccess(unittest.TestCase):
         self.login()
         self.ready()
         self.api("ai/settings", {"mode": "demand", "summary": True})
-        self.api(self.path, {"action": "queue"})
+        self.act("queue")
         self.worker_result([SPAN])
         revision = self.api(self.path)["revision"]
         with patch.object(self.state.jobs, "_signature", side_effect=OSError(PHRASE)):
@@ -228,8 +235,8 @@ class FeatureAccess(unittest.TestCase):
         self.assertGreater(preview["estimate"], len(original))
         self.assertEqual(preview["queued"], 0)
         self.assertEqual(self.api("ai/backfill", RANGE | {"confirm": True, "approval": preview["approval"]})["queued"], 1)
-        self.assertEqual(self.api(self.path, {"action": "cancel"})["state"], "skipped")
-        self.assertEqual(self.api(self.path, {"action": "queue"})["state"], "pending")
+        self.assertEqual(self.act("cancel")["state"], "skipped")
+        self.assertEqual(self.act("queue")["state"], "pending")
         self.worker_result([SPAN])
         self.assertEqual(self.api(self.path)["segments"], [SPAN])
         self.api("bookmark/" + self.clip, {"value": True})
@@ -264,7 +271,7 @@ class FeatureAccess(unittest.TestCase):
         self.api("daily/remove", {"day": DAY})
         self.assertFalse(self.api("daily", {"day": DAY})["items"])
         self.assertEqual(self.api(self.path)["state"], "usable")
-        self.assertTrue(self.api(self.path, {"action": "remove"})["removed"])
+        self.assertTrue(self.act("remove")["removed"])
         self.assertEqual(self.api("browse", {"filters": filters})["items"], [])
         preview = self.api("ai/backfill", RANGE)
         self.assertEqual(self.api("ai/backfill", RANGE | {"confirm": True, "approval": preview["approval"]})["queued"], 0)

@@ -7,6 +7,7 @@ from dataclasses import replace
 from threading import Barrier
 from unittest.mock import patch
 
+from tests.actions import perform
 from radio.jobs import Conflict, PREVIEW_LIMIT, PREVIEW_SECONDS
 from radio.model import Channel, Clip
 from tests import test_feature_access as web, test_jobs as j
@@ -27,15 +28,78 @@ class OwnerAPI(unittest.TestCase):
         f.ready()
         f.api("ai/settings", {"mode": "demand"})
 
+    def test_stale_removal_cannot_erase_a_correction_or_invalidate_a_report(self):
+        f = self.f
+        f.act("queue")
+        f.worker_result([web.SPAN])
+        tab = f.api(f.path)
+        newer = f.api(f.path + "/edit", dict(segment=0, text="Radio check", revision=tab["revision"]))
+        f.act("remove", seen=tab, code=409)
+        self.assertEqual(f.api(f.path), newer)
+        self.assertFalse(f.state.jobs.suppressed(web.DAY))
+        self.assertEqual(f.api("browse", {"filters": {"phrase": "Radio check"}})["items"][0]["id"], f.clip)
+
+    def test_removed_failed_job_rejects_retry_even_with_current_revision(self):
+        f = self.f
+        f.act("queue")
+        f.worker_result([])
+        f.worker_result([])
+        failed = f.api(f.path)
+        self.assertEqual(failed["state"], "failed")
+        removed = f.act("remove", seen=failed)
+        f.act("retry", seen=failed, code=409)
+        f.act("retry", seen=removed, code=409)
+        f.state.jobs.tick()
+        self.assertEqual(f.api(f.path), removed)
+        self.assertFalse(list(f.inbox.glob("*.wav")))
+        self.assertEqual(f.act("queue", seen=removed)["state"], "pending")
+        f.worker_result([web.SPAN])
+        self.assertEqual(f.api(f.path)["state"], "usable")
+
+    def test_skipped_removed_and_cancelled_versions_cannot_be_replayed(self):
+        f = self.f
+        fresh = f.api(f.path)
+        self.assertRegex(fresh["revision"], "^[a-f0-9]{64}$")
+        for body in ({"action": "queue"}, {"action": "queue", "state": "skipped"},
+                     {"action": "queue", "revision": fresh["revision"]}):
+            f.api(f.path, body, 422)
+        f.act("queue", seen=fresh | {"state": "failed"}, code=409)
+        pending = f.act("queue", seen=fresh)
+        cancelled = f.act("cancel", seen=pending)
+        f.act("queue", seen=fresh, code=409)
+        next_job = f.act("queue", seen=cancelled)
+        f.act("cancel", seen=pending, code=409)
+        self.assertEqual(next_job, f.api(f.path))
+        removed = f.act("remove")
+        f.act("queue", seen=cancelled, code=409)
+        f.act("queue", seen=removed)
+        removed_again = f.act("remove")
+        f.act("queue", seen=removed, code=409)
+        self.assertEqual(len({v["revision"] for v in (fresh, cancelled, removed, removed_again)}), 4)
+
+    def test_concurrent_duplicate_submissions_have_only_one_effect(self):
+        f = self.f
+        for action in ("queue", "cancel", "queue", "remove"):
+            seen = f.api(f.path)
+            body = dict(action=action, state=seen["state"], revision=seen["revision"])
+            barrier = Barrier(2)
+            def submit(_):
+                barrier.wait(5)
+                return f.client.post("/api/" + f.path, headers=f.headers, json=body).status_code
+            with ThreadPoolExecutor(2) as threads:
+                self.assertCountEqual(threads.map(submit, range(2)), [200, 409])
+        self.assertTrue(f.api(f.path)["removed"])
+        self.assertEqual(f.state.jobs.status()["backlog"], 0)
+
     def test_stale_form_rejected_after_moved_or_identical_recreation(self):
         f = self.f
         for replacement in (dict(start=.75, end=1., text="Road closed"),
                             dict(start=0., end=.25, text="Radio check")):
-            f.api(f.path, {"action": "queue"})
+            f.act("queue")
             f.worker_result([dict(start=0., end=.25, text="Radio check")])
             revision = f.api(f.path)["revision"]
-            f.api(f.path, {"action": "remove"})
-            f.api(f.path, {"action": "queue"})
+            f.act("remove")
+            f.act("queue")
             f.worker_result([replacement])
             current = f.api(f.path)
             self.assertNotEqual(revision, current["revision"])
@@ -47,11 +111,11 @@ class OwnerAPI(unittest.TestCase):
             self.assertEqual(accepted["original"], [replacement])
             self.assertEqual(accepted["segments"], [replacement | {"text": edit["text"]}])
             self.assertEqual(len(accepted["edits"]), 1)
-            f.api(f.path, {"action": "remove"})
+            f.act("remove")
 
     def test_two_tabs_with_same_revision_have_only_one_winner(self):
         f = self.f
-        f.api(f.path, {"action": "queue"})
+        f.act("queue")
         f.worker_result([web.SPAN])
         revision = f.api(f.path)["revision"]
         ready = Barrier(2)
@@ -136,7 +200,7 @@ class OwnerQueue(unittest.TestCase):
             self.assertEqual(self.jobs.transcript(key)["state"], "skipped")
             for action in ("queue", "retry"):
                 with self.assertRaises(ValueError):
-                    self.jobs.action(key, action)
+                    perform(self.jobs, key, action)
         for key in wanted:
             self.assertEqual(f.staged()["source"], key)
             f.reply(f.staged(), data=j.SAFE)
@@ -148,7 +212,7 @@ class OwnerQueue(unittest.TestCase):
         self.jobs.configure(SELECTED)
         for during in ("dispatch", "import"):
             key = self.f.record()
-            self.jobs.action(key, "queue")
+            perform(self.jobs, key, "queue")
             if during == "import":
                 self.jobs.tick()
                 self.f.reply(self.f.staged())
@@ -165,7 +229,7 @@ class OwnerQueue(unittest.TestCase):
         f = self.f
         old, replaced, changed = [f.record() for _ in range(3)]
         preview = self.preview()
-        self.jobs.action(old, "remove")
+        perform(self.jobs, old, "remove")
         new = f.record()
         path = f.archive.path(replaced)
         path.write_bytes(path.read_bytes()[:-2]+b"ab")
@@ -224,8 +288,8 @@ class OwnerQueue(unittest.TestCase):
         excluded = f.record(flags=("excluded",))
         self.jobs.tick()
         active = f.staged()
-        self.jobs.action(cancelled, "cancel")
-        self.jobs.action(removed, "remove")
+        perform(self.jobs, cancelled, "cancel")
+        perform(self.jobs, removed, "remove")
         self.jobs.configure(SELECTED)
         f.reply(active)
         self.jobs.tick()

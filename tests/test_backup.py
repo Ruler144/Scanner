@@ -13,6 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from tests.actions import perform
 from radio.archive import Archive
 from radio.auth import Auth, setup
 from radio.daily import Daily
@@ -72,7 +73,7 @@ class BackupTests(unittest.TestCase):
             with closing(Jobs(self.data, "demo", archive, inbox, results)) as jobs:
                 daily.enable(jobs)
                 jobs.configure({"mode": "demand", "summary": True})
-                jobs.action(self.key, "queue")
+                perform(jobs, self.key, "queue")
                 jobs.tick()
                 job = json.loads(next(inbox.glob("*.json")).read_bytes())
                 reply = job | dict(status="ok", data=WORD, elapsed=2.0, rss=10)
@@ -80,7 +81,7 @@ class BackupTests(unittest.TestCase):
                 jobs.tick()
                 jobs.correct(self.key, 0, "Owner correction", jobs.transcript(self.key)["revision"])
                 removed = archive.save(Clip(STAMP + 86400, Channel(), (), PCM))
-                jobs.action(removed, "remove")
+                perform(jobs, removed, "remove")
                 daily.schedule(True, "03:17")
                 daily.generate("2025-02-19")
                 return removed

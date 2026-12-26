@@ -75,6 +75,7 @@ The first line only saves the addresses. The second applies and tests the firewa
 | Stop, keeping everything | `python3 tools/nas.py stop` |
 | Update | Stop, [back up](backups.md), repeat the `curl`, `tar` and `chmod` lines, then repeat `install` |
 
+- **Stop from the original installation folder.** The command checks both the recorder and the optional worker, even if one already exited. It verifies shutdown and keeps stopped containers and data. If it reports an ownership conflict, check which folder created the project before continuing. The separate Docker app projects use their own controls.
 - **After a restart, run the start command.** Firewall rules do not survive a restart. The real scanner mode never starts by itself. The demo does, still blocked from making outgoing connections by its own filter, but without the extra firewall until you run the command.
 - **Recordings stop when their space is full.** Nothing is deleted automatically. The installer sets aside up to 50 GiB, about 38 days of nonstop audio, for real recordings. The demo uses 2 GiB. Change it with `--budget-gib` on the `scanner` command.
 - Recordings live in `/volume1/relay-data`. Do not share that folder in UGOS.

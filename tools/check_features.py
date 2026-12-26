@@ -493,6 +493,48 @@ def check_stale_tab(page, fixture):
     expect(box.locator(".evidence")).to_contain_text("Road closed.")
     page.locator("[aria-label='Close details']").click()
     print("PASS two authenticated tabs, replaced transcript, 409, retained draft and explicit refresh")
+    details(page, fixture.first)
+    expect(box.locator(".evidence")).to_contain_text("Road closed.")
+    other = page.context.new_page()
+    try:
+        other.goto(fixture.origin)
+        details(other, fixture.first)
+        second = other.locator("#transcript")
+        second.get_by_role("button", name="Edit").click()
+        second.locator("input").fill("Road reopened.")
+        second.get_by_role("button", name="Save correction").click()
+        expect(second.locator(".evidence")).to_contain_text("Road reopened.")
+        corrected = fixture.peer.jobs.transcript(fixture.first)
+
+        def action(response):
+            return response.url.endswith("/" + fixture.first) and response.request.method == "POST"
+
+        with page.expect_response(action) as attempt:
+            confirm(page, "#transcript button:has-text('Remove')")
+        assert attempt.value.status == 409
+        expect(box.locator("[role=alert]")).to_contain_text("Action refused")
+        assert fixture.peer.jobs.transcript(fixture.first) == corrected
+        box.get_by_role("button", name="Refresh transcript").click()
+        expect(box.locator(".evidence")).to_contain_text("Road reopened.")
+        confirm(other, "#transcript button:has-text('Remove')")
+        second.get_by_role("button", name="Transcribe").click()
+        expect(second).to_contain_text("Pending")
+        fixture.peer.fail("speech")
+        for tab in (page, other):
+            tab.locator("[aria-label='Close details']").click()
+            details(tab, fixture.first)
+            expect(tab.locator("#transcript")).to_contain_text("Transcription failed")
+        confirm(other, "#transcript button:has-text('Remove')")
+        expect(second).to_contain_text("Transcript removed")
+        with page.expect_response(action) as attempt:
+            box.get_by_role("button", name="Retry").click()
+        assert attempt.value.status == 409
+        expect(box.locator("[role=alert]")).to_contain_text("Action refused")
+        assert fixture.peer.jobs.transcript(fixture.first)["removed"]
+    finally:
+        other.close()
+    page.locator("[aria-label='Close details']").click()
+    print("PASS stale removal and retry both refused, owner decisions preserved")
 
 
 def check_selected(page, fixture):

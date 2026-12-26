@@ -41,8 +41,8 @@ def _private_dir(path: Path) -> None:
 
 
 @contextmanager
-def _file(path: Path, flags: int):
-    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+def _file(path: Path, flags: int, directory: int):
+    fd = os.open(path.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
     try:
         _private(os.fstat(fd))
         yield fd
@@ -135,10 +135,13 @@ class Archive:
         try:
             fcntl.flock(self._directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
             index = self._dir / "index.sqlite3"
-            with _file(index, os.O_RDWR | os.O_CREAT):
+            self.ensure_current()
+            with _file(index, os.O_RDWR | os.O_CREAT, self._directory):
                 pass  # ensure mode 0600 independently of the caller's umask
+            self.ensure_current()
             self._db = sqlite3.connect(index, check_same_thread=False)
             try:
+                self.ensure_current()
                 self._initialize()
             except BaseException:
                 self._db.close()
@@ -166,6 +169,13 @@ class Archive:
                    count(*) FILTER (WHERE state='damaged') FROM calls
         """).fetchone()
 
+    def ensure_current(self) -> None:
+        """A path on a different mount cannot supply evidence about this index."""
+        current = self._dir.lstat()
+        if (not os.path.samestat(current, os.fstat(self._directory))
+                or current.st_uid != os.geteuid() or current.st_mode & 0o077):
+            raise OSError("Archive directory unavailable")
+
     def _wav(self, id: str) -> Path:
         if not isinstance(id, str) or not re.fullmatch("[0-9a-f]{32}", id):
             raise KeyError("Invalid recording ID")
@@ -175,8 +185,9 @@ class Archive:
         """Finish the publish step, salvaging whole samples from partial payloads."""
         size, state = 0, "damaged"
         flags = json.loads(row["flags"]) + ["interrupted"]
+        self.ensure_current()
         try:
-            with _file(self._wav(row["id"]), os.O_RDWR) as fd:
+            with _file(self._wav(row["id"]), os.O_RDWR, self._directory) as fd:
                 size = os.fstat(fd).st_size
                 aligned = size - size % 2
                 if _HEADER.size < aligned <= size <= row["size"]:
@@ -193,13 +204,14 @@ class Archive:
         except FileNotFoundError:
             pass  # interrupted between the metadata commit and exclusive creation
         os.fsync(self._directory)
+        self.ensure_current()
         with self._db as db:
             db.execute("UPDATE calls SET size=?, state=?, flags=? WHERE id=?",
                        (size, state, json.dumps(flags), row["id"]))
 
     def _usage(self) -> tuple[int, int]:
         pages = self._db.execute("PRAGMA page_count").fetchone()[0]
-        return self._bytes + pages * self._page, shutil.disk_usage(self._dir).free
+        return self._bytes + pages * self._page, shutil.disk_usage(self._directory).free
 
     def _limited(self, used: int, free: int) -> bool:
         return used + self._needed > self.budget or free < self.reserve + self._needed + _MARGIN
@@ -217,11 +229,13 @@ class Archive:
         params = dict(asdict(clip.channel), id=id, source=self.source,
                       start=clip.start, size=size, flags=json.dumps(clip.flags))
         with self._lock:
+            self.ensure_current()
             self._needed = size
             self._check()
             path = self._wav(id)
             if os.path.lexists(path):
                 raise FileExistsError("Recording ID collision")
+            self.ensure_current()
             # Commit metadata first. Any file left by a crash has an owning row.
             with self._db as db:
                 db.execute("""
@@ -232,11 +246,12 @@ class Archive:
                 """, params)
                 self._check()  # include any new SQLite pages before committing
             self._bytes += size  # reserve the full size even if writing fails
-            with _file(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY) as fd:
+            with _file(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, self._directory) as fd:
                 _write(fd, header)
                 _write(fd, clip.pcm)
                 os.fsync(fd)
             os.fsync(self._directory)
+            self.ensure_current()
             with self._db as db:
                 db.execute("UPDATE calls SET state='ready' WHERE id=?", (id,))
             self._count += 1
@@ -325,6 +340,7 @@ class Archive:
     def bookmark(self, id: str, value: bool) -> None:
         self._wav(id)
         with self._lock, self._db as db:
+            self.ensure_current()
             updated = db.execute("UPDATE calls SET bookmarked=? WHERE id=? AND state='ready'",
                                  (int(bool(value)), id))
             if not updated.rowcount:
@@ -334,29 +350,45 @@ class Archive:
         """Distinguish an unlinked WAV from loss or replacement of its parent mount."""
         name = self._wav(id).name
         with self._lock:
-            current = self._dir.lstat()
-            if not os.path.samestat(current, os.fstat(self._directory)):
-                return False
             try:
-                os.stat(name, dir_fd=self._directory, follow_symlinks=False)
-            except FileNotFoundError:
-                return True
+                self.ensure_current()
+                try:
+                    os.stat(name, dir_fd=self._directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    self.ensure_current()
+                    return True
+            except OSError:
+                return False
             return False
 
-    def path(self, id: str) -> Path:
+    def wav_stat(self, id: str) -> os.stat_result:
+        """Validate the header and take metadata from the very same open file."""
         path = self._wav(id)
         with self._lock:
+            self.ensure_current()
             row = self._db.execute("SELECT size FROM calls WHERE id=? AND state='ready'",
                                    (id,)).fetchone()
             if row:
-                try:
-                    with _file(path, os.O_RDONLY) as fd:
-                        if (os.fstat(fd).st_size == row["size"]
-                                and os.read(fd, _HEADER.size) == _header(row["size"])):
-                            return path
-                except OSError as error:
-                    raise KeyError("Recording unavailable") from error
+                with _file(path, os.O_RDONLY, self._directory) as fd:
+                    info = os.fstat(fd)
+                    if (info.st_size == row["size"]
+                            and os.read(fd, _HEADER.size) == _header(row["size"])):
+                        self.ensure_current()
+                        return info
         raise KeyError("Recording unavailable")
+
+    def path(self, id: str, *, pinned=False) -> Path:
+        try:
+            self.wav_stat(id)
+        except OSError as error:
+            raise KeyError("Recording unavailable") from error
+        path = self._wav(id)
+        if pinned:
+            # FileResponse and the worker reader open the name later. On the
+            # supported Linux host keep it relative to the locked directory
+            # even if a different tree appears between validation and open.
+            return Path("/proc/self/fd") / str(self._directory) / path.name
+        return path
 
     def history(self) -> list[dict]:
         end = (int(time()) // 3600 + 1) * 3600
@@ -388,6 +420,7 @@ class Archive:
         if days < 0:
             raise ValueError("Invalid preview window")
         with self._lock:
+            self.ensure_current()
             used, free = self._usage()
             count, size = self._db.execute("""
                 SELECT count(*), coalesce(sum(size),0) FROM calls

@@ -105,7 +105,8 @@ def exercise():
         assert peak == 70
         for clip in archive.search(limit=70):
             if clip["start"] >= first + 86400:
-                jobs.action(clip["id"], "cancel")
+                view = jobs.transcript(clip["id"])
+                jobs.action(clip["id"], "cancel", state=view["state"], revision=view["revision"])
         assert jobs.status()["backlog"] == 60
         start_jobs = time.monotonic()
         for _ in range(60):

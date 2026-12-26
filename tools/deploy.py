@@ -84,6 +84,19 @@ def settings(directory, mode, ai, *, verify=True):
     return config
 
 
+def hardware_addresses(config):
+    scanner, nas = config.get("SCANNER_IP"), config.get("NAS_LAN_IP")
+    if not scanner or not nas:
+        raise ValueError("Set both SCANNER_IP and NAS_LAN_IP before starting hardware.")
+    try:
+        scanner, nas = validate_ip(scanner), validate_ip(nas)
+    except ValueError:
+        raise ValueError("Use private IPv4 addresses for the scanner and NAS, excluding .0 and .255.") from None
+    if scanner == nas:
+        raise ValueError("Scanner and NAS must have distinct private addresses.")
+    return scanner, nas
+
+
 def validate_publication(mode, config):
     # Docker publishes ports before the server can reject an unsafe address.
     # Validate these values in the host-side launcher as well.
@@ -92,8 +105,7 @@ def validate_publication(mode, config):
     if mode == "hardware":
         if config.get("RTP_PORT", "41000") != "41000":
             raise ValueError("Keep the reviewed RTP mapping on UDP 41000")
-        if validate_ip(config["NAS_LAN_IP"]) == validate_ip(config["SCANNER_IP"]):
-            raise ValueError("Scanner and NAS must have distinct private addresses")
+        hardware_addresses(config)
 
 
 def require_cgroups(env):

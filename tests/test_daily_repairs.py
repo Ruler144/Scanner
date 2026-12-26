@@ -5,6 +5,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
+from tests.actions import perform
 from radio.daily import Daily, _migrate, boundaries
 from radio.health import Health, private_db
 from tests import test_daily as days
@@ -38,7 +39,7 @@ class RequestTests(unittest.TestCase):
 
     def transcribe(self, key):
         f = self.f
-        f.jobs.action(key, "queue")
+        perform(f.jobs, key, "queue")
         f.jobs.tick()
         f.reply(f.staged(), data=[dict(start=.25, end=.5, text=SAFE)])
         f.jobs.tick()

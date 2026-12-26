@@ -55,6 +55,8 @@ class Schedule(Body):
 
 
 class Action(Body):
+    revision: str = Field(pattern="^[0-9a-f]{64}$")
+    state: Literal["skipped", "pending", "failed", "usable", "silent", "unclear"]
     action: Literal["queue", "retry", "cancel", "remove"]
 
 
@@ -194,7 +196,7 @@ def attach(app: FastAPI):
     @app.post("/api/transcript/{key}")
     def action(key: str, body: Action):
         with validated():
-            return require().action(key, body.action)
+            return require().action(key, body.action, revision=body.revision, state=body.state)
 
     @app.post("/api/transcript/{key}/edit")
     def edit(key: str, body: Edit):

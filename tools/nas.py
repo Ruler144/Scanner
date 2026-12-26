@@ -21,7 +21,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from radio.config import Config, validate_ip
+from radio.config import Config, recording_config, validate_ip
 from tools import deploy
 
 UID = 18765
@@ -71,17 +71,69 @@ def trusted_tree(project):
     return None
 
 
+PROJECT_NAME = "sds-private"
+SCANNER_HELP = ("Configure both addresses with sudo python3 tools/nas.py scanner "
+                "--scanner-ip SCANNER_IP --nas-ip NAS_IP")
+
+
+def active_services():
+    """Return live recorder/worker IDs and modes, excluding setup and probe runs."""
+    ids = docker("ps", "--all", "--quiet", "--no-trunc",
+                 "--filter", f"label=com.docker.compose.project={PROJECT_NAME}",
+                 "--filter", "label=com.docker.compose.oneoff=False").split()
+    if not ids:
+        return {}
+    services = {}
+    for item in json.loads(docker("inspect", "--type", "container", *ids)):
+        config = item["Config"]
+        labels = config["Labels"]
+        service = labels.get("com.docker.compose.service")
+        if (labels.get("com.docker.compose.project") != PROJECT_NAME
+                or labels.get("com.docker.compose.oneoff") != "False"
+                or service not in ("radio", "worker")):
+            continue
+        # Compose selects by project and service. A colliding project name
+        # from another checkout must never authorize a stop or a replacement.
+        if labels.get("com.docker.compose.project.working_dir") != str(deploy.PROJECT):
+            raise Problem("A different folder owns the sds-private project. Check Docker before continuing.")
+        if item["State"]["Status"] in ("created", "exited", "dead"):
+            continue
+        modes = [v.partition("=")[2] for v in config["Env"] if v.startswith("RADIO_MODE=")]
+        if len(modes) != 1 or modes[0] not in deploy.BASE or service in services:
+            raise Problem("Ambiguous Relay service or mode. Inspect the sds-private project.")
+        services[service] = (modes[0], item["Id"])
+    return services
+
+
 def running_mode():
-    """The mode of this project's running recorder, or an empty string."""
-    names = docker("ps", "-q", "--filter", "label=com.docker.compose.project=sds-private",
-                   "--filter", "label=com.docker.compose.service=radio",
-                   "--filter", "label=com.docker.compose.oneoff=False").split()
-    if not names:
-        return ""
-    for item in json.loads(docker("inspect", names[0]))[0]["Config"]["Env"]:
-        if item.startswith("RADIO_MODE="):
-            return item.partition("=")[2]
-    return ""
+    return active_services().get("radio", ("", ""))[0]
+
+
+def stop():
+    """Stop only Relay services, respecting their own configured grace periods."""
+    active = active_services()
+    for mode in deploy.BASE:
+        names = [name for name, (owner, _) in active.items() if owner == mode]
+        if not names:
+            continue
+        ai = "worker" in names
+        try:
+            config = deploy.settings(deploy.PROJECT, mode, ai, verify=False)
+            deploy.validate_publication(mode, config)
+            required = ["RADIO_ORIGIN", mode.upper() + "_DATA_DIR"]
+            if ai:
+                required.extend(["AI_INBOX_DIR", "AI_RESULTS_DIR", "AI_MODELS_DIR"])
+            if not all(config.get(key) for key in required):
+                raise ValueError("Incomplete Compose settings")
+        except (KeyError, ValueError, OSError):
+            # Missing configuration must not strand an orphan. Docker uses
+            # each container's StopTimeout when no override is supplied.
+            docker("stop", *(active[name][1] for name in names))
+        else:
+            run, _ = deploy.compose_runner(mode, config, ai)
+            run("stop", *names)
+    if active_services():
+        raise Problem("Relay is still running. Check radio and worker in the sds-private project.")
 
 
 def port_free(kind, address, port):
@@ -316,8 +368,9 @@ def load(mode, ai=False):
 
 def addresses():
     values = deploy.read_settings(env_path("hardware"), allowed("hardware"))
-    scanner, nas = values.get("SCANNER_IP", ""), values.get("NAS_LAN_IP", "")
-    return (validate_ip(scanner), validate_ip(nas)) if scanner and nas else ("", "")
+    if not {"SCANNER_IP", "NAS_LAN_IP"} <= values.keys():
+        raise ValueError("Restore missing address lines from .env.hardware.example first.")
+    return deploy.hardware_addresses(values)
 
 
 def launch(mode, *command, ai=False):
@@ -359,15 +412,32 @@ def confirm_hardware(config):
 
 
 def start(mode, ai=False):
+    # Finish all address validation before Docker, firewall or service changes.
+    if mode == "hardware":
+        try:
+            addresses()
+        except FileNotFoundError:
+            raise Problem("Missing .env.hardware. Run the NAS installer first. " + SCANNER_HELP) from None
+        except ValueError as error:
+            raise Problem(f"{error} {SCANNER_HELP}") from None
     config = load(mode, ai)
-    if mode == "hardware" and not all(addresses()):
-        raise Problem("Set the scanner address first with the scanner command.")
-    active = running_mode()
-    if active and active != mode:
-        print(f"Stopping the {active} recorder. Its recordings stay on disk.")
-        launch(active, "down")
-    apply_firewall(*addresses())
-    run, _ = deploy.compose_runner(mode, config, ai)
+    pair = deploy.hardware_addresses(config) if mode == "hardware" else ("", "")
+    if mode == "hardware" and any(config.get(gate) not in ("yes", "no") for gate in (
+            "RADIO_FIREWALL_CONFIRMED", "RADIO_CLEAR_ONLY_CONFIRMED")):
+        raise Problem("Check .env.hardware. Restore missing or invalid safety confirmations to no.")
+    try:
+        recording_config(config, mode)
+    except (ValueError, KeyError) as error:
+        raise Problem(f"Check .env.{mode} before starting. {error}") from None
+    run, env = deploy.compose_runner(mode, config, ai)
+    if ai or mode == "hardware":
+        deploy.require_cgroups(env)
+    active = active_services()
+    if (any(owner != mode for owner, _ in active.values())
+            or ("worker" in active and (not ai or "radio" not in active))):
+        print("Stopping the previous Relay services. Recordings stay on disk.")
+        stop()
+    apply_firewall(*pair)
     set_up_owner(mode, config)
     if mode == "hardware":
         # A saved confirmation never outlives a failed test.
@@ -461,7 +531,7 @@ def main():
     command = commands.add_parser("start", help="apply the firewall, test it, then start one mode")
     command.add_argument("mode", choices=deploy.BASE)
     command.add_argument("--ai", action="store_true", help="include the prepared transcription worker")
-    command = commands.add_parser("stop", help="stop the recorder and keep all data")
+    command = commands.add_parser("stop", help="stop the recorder and worker and keep all data")
     options = parser.parse_args()
     if os.geteuid() != 0:
         raise Problem("Run this command with sudo.")
@@ -476,9 +546,7 @@ def main():
     elif options.command == "start":
         start(options.mode, options.ai)
     else:
-        mode = running_mode()
-        if mode:
-            launch(mode, "down")
+        stop()
         print("Relay is stopped. Recordings and settings are unchanged.")
 
 

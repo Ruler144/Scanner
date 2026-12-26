@@ -236,6 +236,44 @@ class IntegrationTests(IsolatedAsyncioTestCase):
                 await self.wait_for(saved=capacity + 1, dropped=1)
             self.assertEqual(archive.stats(1)["count"], capacity + 1)
 
+    async def test_archive_swap_keeps_live_and_recovers_without_restart(self):
+        await self.start()
+        async with self.client() as client:
+            headers = await self.login(client)
+            self.send("status", NORTH.xml())
+            self.send("audio", PCM)
+            self.send("status", EAST.xml())
+            await self.wait_for(saved=1)
+            first = (await client.get("/api/calls")).json()[0]["id"]
+            path = self.app.state.archive.path(first)
+            original = path.read_bytes()
+            folder = path.parent
+            moved = folder.with_name("temporarily-moved")
+            folder.rename(moved)
+            try:
+                folder.mkdir(mode=0o700)
+                path.write_bytes(original[:-2] + b"ab")
+                path.chmod(0o600)
+                self.assertEqual((await client.get("/api/admin")).status_code, 503)
+                self.assertEqual((await client.get("/api/audio/" + first)).status_code, 404)
+                mark = await client.post("/api/bookmark/" + first, headers=headers, json={"value": True})
+                self.assertEqual(mark.status_code, 503)
+                self.send("audio", SECOND)
+                self.assertTrue((await client.get("/api/live")).content.endswith(SECOND))
+                self.send("status", NORTH.xml())
+                await self.wait_for(dropped=1, write_errors=1)
+                self.assertEqual(list(folder.iterdir()), [path])
+            finally:
+                path.unlink()
+                folder.rmdir()
+                moved.rename(folder)
+            self.send("audio", PCM)
+            self.send("status", EAST.xml())
+            await self.wait_for(saved=2, dropped=1)
+            self.assertEqual(self.source.starts, 1)
+            self.assertEqual((await client.get("/api/audio/" + first)).content, original)
+            self.assertEqual((await client.get("/api/admin")).json()["storage"]["count"], 2)
+
     async def test_quota_rejection_keeps_live_and_allows_next_fitting_call(self):
         await self.start(budget=1 << 20)
         async with self.client() as client:

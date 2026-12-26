@@ -67,6 +67,11 @@ def environment() -> Config:
             raise ValueError("Explicitly confirm authorized clear-only receiver programming")
         if validate_ip(e["NAS_LAN_IP"]) == validate_ip(e["SCANNER_IP"]):
             raise ValueError("NAS and scanner addresses must differ")
+    return recording_config(e, mode)
+
+
+def recording_config(e, mode: str) -> Config:
+    """Parse recording limits and addresses independently of launch authorizations."""
     return Config(
         Path(e.get("RADIO_DATA", "/data")), e["RADIO_ORIGIN"], mode=mode,
         ai=e.get("RADIO_AI") == "1", ip=e.get("SCANNER_IP", ""), rtp_port=int(e.get("RTP_PORT", "41000")),

@@ -320,10 +320,21 @@ async function transcriptView(c) {
     function add(name,action) {
       actions.append(control(name,async () => {
         if (action === "remove" && !window.confirm("Remove this transcript, edits and affected daily summary? The WAV stays saved.")) return;
+        if (!active()) return;
+        clearTimeout(pollTranscript);
+        actions.querySelectorAll("button").forEach(btn => btn.disabled = true);
         try {
-          await request(path,{action});
+          await request(path,{action,revision:tr.revision,state:tr.state});
           if (active()) transcriptView(c);
-        } catch { if (active()) box.append(node("p","Check processing mode, channel selection and queue capacity.","fail")); }
+        } catch (error) {
+          if (!active()) return;
+          const message = error.message === "409" ?
+            "Transcript changed. Action refused. Copy any draft before refreshing, then review the latest state." :
+            "Could not confirm the action. Copy any draft and refresh before trying again.";
+          const notice = node("p",message,"fail");
+          notice.setAttribute("role","alert");
+          actions.replaceChildren(notice,control("Refresh transcript",() => transcriptView(c)));
+        }
       }));
     }
     if (tr.state === "pending") {

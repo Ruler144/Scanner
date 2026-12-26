@@ -417,7 +417,7 @@ class Jobs:
             "SELECT * FROM jobs WHERE source=? AND kind='speech'", (key,)).fetchone()
 
     def _signature(self, clip, *, legacy=False):
-        info = self.archive.path(clip["id"]).lstat()
+        info = self.archive.wav_stat(clip["id"])
         check_file(info, MAX_WAV)
         # Btrfs, LVM and similar volumes can get a new device number on every
         # mount. That says nothing about the file, so it must not revoke work.
@@ -431,8 +431,10 @@ class Jobs:
         if clip["source"] != self.mode or not _permitted(clip, self.settings):
             raise ValueError("Outside transcription selection")
         old = self._speech(key)
-        if old and not (manual and (old["state"] in ("skipped", "removed")
-                                    or (retry and old["state"] == "failed"))):
+        if retry:
+            if not manual or not old or old["state"] != "failed":
+                return False
+        elif old and (not manual or old["state"] not in ("skipped", "removed")):
             return False
         signature = self._signature(clip)
         if expected is not None and signature != expected:
@@ -658,25 +660,39 @@ class Jobs:
         self.db.execute("DELETE FROM jobs WHERE kind='speech' AND source=?", (key,))
         # Keep only a suppression marker. Automatic scans and range backfills skip it.
         self.db.execute("""INSERT INTO jobs(kind,source,day,revision,model,state,payload,reason)
-                        VALUES ('speech',?,?,'','','removed','','removed')""", (key, day))
+                        VALUES ('speech',?,?,?,'','removed','','removed')""",
+                        (key, day, secrets.token_hex(32)))
         self._suppress(day)
 
-    def action(self, key: str, action: str):
+    def action(self, key: str, action: str, *, revision: str, state: str):
+        """Compare the displayed state and incarnation before any mutation."""
         with self.lock:
             row = self._speech(key)
             clip = self.archive.get(key)
+            # Use only durable job state for this check. An owner who saw the
+            # transcript can still remove it during a temporary WAV outage.
+            current = self._stored_view(key, row, compact=True)
+            if revision != current["revision"] or state != current["state"]:
+                raise Conflict
             day = _day(clip)
             with self.db as db:
                 if action in ("queue", "retry"):
+                    if not _permitted(clip, self.settings):
+                        raise ValueError("Outside transcription selection")
+                    if state != ("failed" if action == "retry" else "skipped"):
+                        raise Conflict
                     self._resources()
-                    self._enqueue(clip, manual=True, retry=action=="retry")
+                    if not self._enqueue(clip, manual=True, retry=action == "retry"):
+                        raise Conflict
                 elif action == "remove":
+                    if row and row["state"] == "removed":
+                        raise Conflict
                     self._remove(key, day)
                 elif action == "cancel":
-                    if row and (row["state"] in ("pending", "running", "failed")
-                                or row["reason"] == "revoked"):
-                        db.execute("UPDATE jobs SET state='skipped',reason='cancelled',token='' WHERE id=?",
-                                   (row["id"],))
+                    if not row or (state not in ("pending", "failed") and row["reason"] != "revoked"):
+                        raise Conflict
+                    db.execute("UPDATE jobs SET state='skipped',reason='cancelled',token='' WHERE id=?",
+                               (row["id"],))
                 else:
                     raise ValueError("Unknown transcription action")
                 self._mark_changed(day)
@@ -693,7 +709,17 @@ class Jobs:
             return False
 
     def _valid_source(self, row, *, selected=False):
-        """Return a verified clip, None on proven revocation, or raise if uncertain."""
+        """Never make a positive or negative decision from a substituted tree."""
+        try:
+            self.archive.ensure_current()
+            clip = self._verify_source(row, selected)
+            self.archive.ensure_current()
+            return clip
+        except (OSError, sqlite3.Error):
+            self._source_fault()
+            raise SourceUnavailable from None
+
+    def _verify_source(self, row, selected):
         key = row["source"]
         try:
             clip = self.archive.get(key)
@@ -717,7 +743,7 @@ class Jobs:
             # content before using any derived text. Never trust metadata alone
             # for a transferred job whose signature has changed.
             if row["audio_hash"]:
-                wav = read(self.archive.path(key), MAX_WAV)
+                wav = read(self.archive.path(key, pinned=True), MAX_WAV)
                 if hashlib.sha256(wav).hexdigest() == row["audio_hash"]:
                     return clip
             return None
@@ -731,12 +757,23 @@ class Jobs:
 
     def _view(self, key, *, compact=False, selected=False):
         row = self._speech(key)
-        missing = dict(state="skipped", segments=[], original=[], edits=[], revision="", model="",
-                       reason=row["reason"] if row else "",
-                       removed=bool(row and row["state"] == "removed"))
-        if (not row or row["state"] in ("skipped", "removed")
-                or not self._valid_source(row, selected=selected)):
-            return missing
+        if (row and row["state"] not in ("skipped", "removed")
+                and not self._valid_source(row, selected=selected)):
+            # A hidden job must never look actionable as a new request.
+            return self._skipped(key, row)
+        return self._stored_view(key, row, compact=compact)
+
+    def _skipped(self, key, row):
+        reason = row["reason"] if row else ""
+        version = _digest(self.mode, key, "skipped", reason, row["state"] if row else "absent",
+                          row["revision"] if row else "")
+        return dict(state="skipped", segments=[], original=[], edits=[], revision=version, model="",
+                    reason=reason, removed=bool(row and row["state"] == "removed"))
+
+    def _stored_view(self, key, row, *, compact):
+        """Internal only. Public reads must first verify the archive via _view."""
+        if not row or row["state"] in ("skipped", "removed"):
+            return self._skipped(key, row)
         edits = [dict(edit) for edit in self.db.execute("""SELECT version,segment,text,edited
                     FROM edits WHERE source=? ORDER BY version""", (key,))]
         segments = json.loads(row["output"])
@@ -876,6 +913,10 @@ class Jobs:
             self._changed(row["day"])
 
     def _revoke_source(self, row):
+        try:
+            self.archive.ensure_current()
+        except OSError:
+            raise SourceUnavailable from None
         with self.db:
             if not row["audio_hash"] and row["state"] in ("pending", "running", "failed", "skipped"):
                 # No bytes have been transferred. A restored unstaged job has
@@ -960,7 +1001,7 @@ class Jobs:
             wav = None
             if active["kind"] == "speech":
                 try:
-                    wav = read(self.archive.path(active["source"]), MAX_WAV)
+                    wav = read(self.archive.path(active["source"], pinned=True), MAX_WAV)
                 except (KeyError, OSError, ValueError):
                     raise SourceUnavailable from None
                 if len(wav) != round(data * 16000) + 44 or not self._valid_source(active, selected=True):
