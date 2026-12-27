@@ -85,9 +85,10 @@ The first line only saves the addresses. The second applies and tests the firewa
 
 `install` always ends in the demo when Relay was stopped first. **The demo looks healthy but records nothing real.** To go back to recording the scanner:
 
-1. Run `python3 tools/nas.py start hardware`. Add `--ai` if you use local transcription. It checks the saved NAS address and the audio port before it stops anything, then tests the firewall again.
-2. Open Relay and check that **Simulated traffic** is gone from the top and that the scanner shows **Connected**.
-3. If you use transcription, open **Administration** and check that the verified models are listed. Reload every tab that was open before the update.
-4. Wait for a real call you are allowed to record. Play it in **History**, then check that **Last finalized this run** in Administration shows its time.
+1. **Only if you use local transcription**, run `python3 tools/deploy.py hardware --ai build`. `install` builds just the recorder, and starting never builds anything, so an old transcription worker would stay in use.
+2. Run `python3 tools/nas.py start hardware`. Add `--ai` if you use local transcription. It checks the saved NAS address and the audio port before it stops anything, then tests the firewall again.
+3. Open Relay and check that **Simulated traffic** is gone from the top and that the scanner shows **Connected**.
+4. If you use transcription, open **Administration** and check that the verified models are listed. Reload every tab that was open before the update.
+5. Wait for a real call you are allowed to record. Play it in **History**, then check that **Last finalized this run** in Administration shows its time.
 
 [What was tested, and what still needs your NAS and scanner](nas-review.md)

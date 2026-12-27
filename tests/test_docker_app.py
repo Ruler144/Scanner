@@ -104,6 +104,10 @@ class StartupGuards(unittest.TestCase):
         with patch("builtins.print") as shown:
             waiting = threading.Thread(target=wait_for_owner, args=(root,), daemon=True)
             waiting.start()
+            for _ in range(100):  # until it has seen that no file exists
+                if shown.called:
+                    break
+                time.sleep(.05)
             (root / "owner.hash").touch()
             time.sleep(1.2)
             self.assertTrue(waiting.is_alive())

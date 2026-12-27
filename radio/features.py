@@ -1,8 +1,6 @@
 """Authenticated daily and optional derived-data APIs. Inputs stay in POST bodies."""
 from contextlib import contextmanager, suppress
 from datetime import timedelta
-import hashlib
-import json
 import sqlite3
 from pathlib import Path
 from typing import Literal
@@ -11,7 +9,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .browse import Channel
-from .daily import Daily, boundaries, chicago
+from .daily import Daily, boundaries, chicago, half
 from .health import Health
 from .jobs import Conflict
 
@@ -158,32 +156,41 @@ def attach(app: FastAPI):
             raise HTTPException(409, "Local processing unavailable")
         return s.jobs
 
-    def settings_revision():
-        """Settings and schedule together. Survives a restart."""
+    def snapshot():
+        """Current settings, schedule and the revision that identifies both.
+
+        The first half covers settings, the second the schedule. Stopping needs
+        only the first, so a fault in the Daily database cannot prevent it.
+        """
+        from .contract import ENGINE_VERSION
         jobs = require()
         with jobs.lock:
-            plan = s.daily.schedule()
-            seen = [jobs.scope, jobs.settings, plan["enabled"], plan["clock"]]
-        return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()
+            state = dict(enabled=True, fault=s.daily.fault, engine=ENGINE_VERSION, **jobs.status())
+            seen = half(jobs.scope, jobs.settings, jobs.decision("settings"), jobs.halted)
+            try:
+                plan = s.daily.schedule()
+                planned = half(plan["enabled"], plan["clock"], jobs.decision("schedule"))
+            except (sqlite3.Error, OSError, ValueError):
+                plan, planned, state["fault"] = None, "0" * 32, True
+            return dict(state, schedule=plan, revision=seen + planned)
 
     def unchanged(current, body):
         if body.revision != current:
             raise Conflict
 
+    def dates():
+        today = chicago().date()
+        return dict(today=today.isoformat(), yesterday=(today-timedelta(days=1)).isoformat())
+
     @app.get("/api/ai")
     def info():
-        today = chicago().date()
-        dates = dict(today=today.isoformat(), yesterday=(today-timedelta(days=1)).isoformat())
         if not s.jobs:
-            return dict(enabled=False, fault=s.ai_fault, **dates)
+            return dict(enabled=False, fault=s.ai_fault, **dates())
         try:
-            from .contract import ENGINE_VERSION
-            with s.jobs.lock:
-                return dict(enabled=True, fault=s.daily.fault, engine=ENGINE_VERSION,
-                            schedule=s.daily.schedule(), revision=settings_revision(),
-                            **s.jobs.status(), **dates)
+            state = snapshot()
         except (sqlite3.Error, OSError, ValueError):
-            return dict(enabled=False, fault=True, **dates)
+            state = dict(enabled=False, fault=True)
+        return state | dates()
 
     @app.post("/api/ai/settings")
     def configure(body: Settings):
@@ -193,7 +200,25 @@ def attach(app: FastAPI):
                 params["summary"] = False
             jobs = require()
             with jobs.lock:
-                unchanged(settings_revision(), body)
+                try:
+                    current = snapshot()
+                except (OSError, sqlite3.Error):
+                    if params.get("mode") == "off" or params.get("paused"):
+                        jobs.halt()
+                    raise
+                # A request that only reduces processing. Anything else,
+                # including an unchanged form, must match the schedule too.
+                changed = {k: v for k, v in params.items() if v != jobs.settings[k]}
+                stopping = (params.get("mode") == "off" or params == {"paused": True}
+                            or changed and all((k, v) in (("paused", True), ("summary", False))
+                                               for k, v in changed.items()))
+                if stopping:
+                    if body.revision[:32] != current["revision"][:32]:
+                        raise Conflict
+                elif current["schedule"] is None:
+                    raise OSError("Schedule unavailable")
+                else:
+                    unchanged(current["revision"], body)
                 if params.get("summary") and params.get("mode", jobs.settings["mode"]) == "off":
                     raise ValueError
                 if params.get("summary") and not jobs.settings["summary"]:
@@ -203,15 +228,21 @@ def attach(app: FastAPI):
                 if not status["settings"]["summary"]:
                     # Already off and saved. Old reports are hidden, and turning
                     # summaries on again requires this same clear to succeed.
-                    with suppress(OSError, sqlite3.Error):
+                    with suppress(OSError, sqlite3.Error, ValueError):
                         s.daily.clear()
-            return info()
+                # Take the reply under the same lock. It must never carry the
+                # revision of another tab's later decision.
+                saved = snapshot()
+            return saved | dates()
 
     @app.post("/api/ai/schedule")
     def schedule(body: Schedule):
         with validated():
             with require().lock:
-                unchanged(settings_revision(), body)
+                current = snapshot()
+                if current["schedule"] is None:
+                    raise OSError("Schedule unavailable")
+                unchanged(current["revision"], body)
                 if body.enabled and not require().settings["summary"]:
                     raise ValueError
                 return s.daily.schedule(body.enabled, body.clock)
@@ -277,6 +308,12 @@ def attach(app: FastAPI):
         with validated():
             boundaries(body.day)
             with require().lock:
-                unchanged(s.daily.revision(body.day), body)
+                try:
+                    unchanged(s.daily.revision(body.day), body)
+                except (OSError, sqlite3.Error):
+                    # Removing only needs the Jobs database. The report itself
+                    # is unreadable, but a newer decision still wins.
+                    if body.revision[:32] != s.daily.decision(body.day):
+                        raise Conflict from None
                 require().discard_summaries(body.day)
             return {"state": "removed"}

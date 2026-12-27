@@ -65,6 +65,19 @@ Eight supplied checks failed on 5424b65 and were judged correct. All pass now, w
 - **Start did not recheck the NAS address.** `nas.py start hardware` now confirms that the saved address is still on this NAS and that UDP 41000 is free, or held by Relay itself, before it stops a service or changes the firewall.
 - **The update guide ended in the demo.** It now explains how to return to real recording and confirm it.
 
+### Fourth review, of 5880c2f
+
+Seven supplied checks failed on 5880c2f and were judged correct. All pass now, unchanged.
+
+- **A Daily fault prevented stopping transcription.** This came from the previous round, when settings began to share a revision with the schedule. The revision now has two halves. Pause and Off compare only the settings half, which needs just the Jobs database. The page keeps showing the true processing state. Two related gaps are closed as well. Removing a report had the same dependency, and Off also needed the recording index. A stop that cannot be saved halts processing in memory, until a restart.
+- **Older forms could become valid again.** Each settings change, schedule change, removal and explicit report request now stores a fresh random token in a new `decisions` table. Older builds ignore the table. Transcription scope is separate, so this revokes no jobs.
+- **Overlapping saves could restore a disabled schedule.** The reply to a save is now taken under the same lock as the write. An unchanged settings form must still match the schedule, so it cannot fetch a newer revision for an old schedule form.
+- **A quiet reply could get the previous unit.** It now starts the announced unit's recording. Sound between two muted reports that cannot be placed hides the unit. This is in the recorder itself and predates this branch.
+- **Another address could excuse a busy audio port.** `nas.py start hardware` now asks Docker which address and port the running recorder really holds.
+- **Guides and tests.** The update guide now rebuilds the worker for transcription users. The channel filter browser check waits for its own request instead of any Daily response. A container startup test no longer races its own thread.
+
+There is still no tested backup or restore without SSH. The Docker app guide says so.
+
 ## Files changed
 
 | Area | Paths |

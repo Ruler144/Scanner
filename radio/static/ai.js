@@ -14,7 +14,14 @@ function clearPrivateViews() {
   $("download").removeAttribute("href");
 }
 function aiMessage(a) {
-  if (a.fault) return "Local processing unavailable. Check private storage and worker setup.";
+  if (a.enabled && !a.schedule) {
+    const running = a.settings.mode !== "off" && !a.settings.paused && !a.halted;
+    return (a.halted ? a.error + " " : "") + "Daily reports and schedule unavailable. Check private storage. " + (running ?
+      "Transcription is still on. You can still pause it or turn it off." : "Transcription is stopped.");
+  }
+  if (a.fault && !a.enabled) return "Local processing unavailable. Check private storage and worker setup.";
+  if (a.halted) return a.error;
+  if (a.fault) return "Daily reports unavailable. Check private storage. " + (a.error || "Transcription settings still apply.");
   if (!a.enabled) return "Local processing is disabled. Recording and activity counts work offline.";
   if (a.settings.review_required) return "Review your previous selection in Administration before processing.";
   if (a.error) return a.error;
@@ -121,8 +128,10 @@ async function processingView() {
     $("idleFrom").value = s.idle_start < 0 ? "" : s.idle_start;
     $("idleUntil").value = s.idle_end < 0 ? "" : s.idle_end;
     $("summarize").checked = s.summary;
-    $("scheduled").checked = a.schedule.enabled;
-    $("runAt").value = a.schedule.clock;
+    // Unknown, not off. Stopping still works without the Daily database.
+    $("scheduled").disabled = $("runAt").disabled = !a.schedule;
+    $("scheduled").checked = !!a.schedule?.enabled;
+    if (a.schedule) $("runAt").value = a.schedule.clock;
     $("pauseJobs").textContent = s.paused ? "Resume processing" : "Pause processing";
     $("pauseJobs").disabled = !!s.review_required;
     $("pauseJobs").onclick = () => saveProcessing({paused:!s.paused});
@@ -133,7 +142,7 @@ async function processingView() {
       ["Working copies",bytes(a.working)], ["Daily reports",bytes(a.reports)],
       ["Peak worker memory",bytes(a.rss)], ["Processing time",a.elapsed.toFixed(1)+" s"],
       ["Speech per recorded minute",a.seconds_per_minute.toFixed(1)+" s"],
-      ["Last scheduled day",a.schedule.last]
+      ["Last scheduled day",a.schedule ? a.schedule.last : "Unavailable"]
     ].map(pair => line(...pair)));
     for (const id of ["first","last"]) {
       $(id).max = a.today;
@@ -151,7 +160,7 @@ async function saveProcessing(settings, schedule) {
   try {
     const saved = await request("ai/settings", {...settings, revision:settingsRevision});
     if (!csrf || csrf !== session) return;
-    if (schedule) await request("ai/schedule", {...schedule, revision:saved.revision});
+    if (schedule && saved.schedule) await request("ai/schedule", {...schedule, revision:saved.revision});
     await processingView();
   } catch (error) {
     pause.disabled = blocked;
@@ -186,7 +195,8 @@ $("aiConfig").onsubmit = event => {
       return;
     }
   }
-  saveProcessing(settings,{enabled:$("scheduled").checked,clock:$("runAt").value});
+  saveProcessing(settings,$("scheduled").disabled ? undefined :
+    {enabled:$("scheduled").checked,clock:$("runAt").value});
 };
 async function previewBackfill(first, last) {
   const session = csrf;

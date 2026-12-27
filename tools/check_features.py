@@ -450,6 +450,48 @@ def backfill(page, selector, first, last, count, before_confirm=None, stale=Fals
         page.remove_listener("dialog", accept)
 
 
+def check_daily_fault(page, fixture):
+    """Stopping must stay possible while only the Daily database is unreadable.
+
+    Turning off discards the reports, so run this last.
+    """
+    daily, jobs = fixture.state.daily, fixture.peer.jobs
+    section(page, "admin")
+    expect(page.locator("#pauseJobs")).to_have_text("Pause processing")
+    schedule, mode = daily.schedule(), jobs.settings["mode"]
+    daily.path.chmod(0o640)
+    try:
+        page.locator("#checkAI").click()
+        expect(page.locator("#aiNote")).to_contain_text("Transcription is still on")
+        expect(page.locator("#scheduled")).to_be_disabled()
+        page.locator("#pauseJobs").click()
+        expect(page.locator("#pauseJobs")).to_have_text("Resume processing")
+        expect(page.locator("#aiNote")).to_contain_text("Transcription is stopped")
+        assert jobs.settings["paused"]
+        page.locator("#pauseJobs").click()
+        expect(page.locator("#aiNote")).to_contain_text("Could not save")
+        assert jobs.settings["paused"]
+        page.locator("#speechMode").select_option("off")
+        page.locator("#summarize").uncheck()
+        page.locator("#saveAI").click()
+        expect(page.locator("#aiNote")).to_contain_text("Transcription is stopped")
+        assert jobs.settings["mode"] == "off"
+    finally:
+        daily.path.chmod(0o600)
+    page.locator("#checkAI").click()
+    expect(page.locator("#scheduled")).to_be_enabled()
+    page.locator("#speechMode").select_option(mode)
+    page.locator("#summarize").check()
+    with page.expect_response(lambda r: r.url.endswith("/api/ai/schedule")) as saved:
+        page.locator("#saveAI").click()
+    assert saved.value.ok
+    page.locator("#pauseJobs").click()
+    expect(page.locator("#pauseJobs")).to_have_text("Pause processing")
+    assert jobs.settings["mode"] == mode and not jobs.settings["paused"]
+    assert daily.schedule()["clock"] == schedule["clock"]
+    print("PASS Pause and Off work, with the true state shown, during a Daily database fault")
+
+
 def check_stale_forms(page, fixture):
     """A report and a settings form that a second tab has since replaced."""
     daily, jobs = fixture.state.daily, fixture.peer.jobs
@@ -666,8 +708,11 @@ def check_scopes(page, fixture):
             ("Talkgroup", {fixture.first, fixture.third})):
         option = page.locator("#scope option").filter(has_text=label)
         expect(option).to_have_count(1)
-        with page.expect_response(lambda r: r.url.endswith("/api/daily")) as result:
-            page.locator("#scope").select_option(option.get_attribute("value"))
+        value = option.get_attribute("value")
+        # The unfiltered view can still be loading. Match this request only.
+        with page.expect_response(lambda r: r.url.endswith("/api/daily") and
+                                  json.loads(value).items() <= r.request.post_data_json.items()) as result:
+            page.locator("#scope").select_option(value)
         scoped = result.value.json()
         assert scoped["count"] == len(wanted)
         assert {item["call"]["id"] for item in scoped["items"]} == wanted
@@ -778,6 +823,7 @@ def check_enabled(page, fixture):
     print("PASS partial and full-day coverage, seek, backfill, TG drill-down and derived-only removal")
     check_stale_tab(page, fixture)
     check_selected(page, fixture)
+    check_daily_fault(page, fixture)
 
 
 def main():

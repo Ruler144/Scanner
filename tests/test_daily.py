@@ -44,6 +44,13 @@ class ScriptedJobs:
         self.models = {"qwen": 123}
         self.limited = False
         self.scans = []
+        self.decisions = {}
+
+    def decide(self, name):
+        self.decisions[name] = self.decisions.get(name, 0) + 1
+
+    def decision(self, name):
+        return self.decisions.get(name, "")
 
     def status(self):
         return dict(settings=self.settings, models=self.models, limited=self.limited)

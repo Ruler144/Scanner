@@ -53,6 +53,12 @@ CREATE TABLE IF NOT EXISTS edits(
 );
 
 """
+# A fresh random token for each owner decision. Returning to an earlier choice
+# never makes a form from that earlier time current again. Older builds ignore
+# this table, so it needs no schema version.
+DECISIONS = "CREATE TABLE IF NOT EXISTS decisions(name TEXT PRIMARY KEY, token TEXT NOT NULL)"
+HALTED = ("Your stop could not be saved. Processing is halted only until Relay restarts. "
+          "Check storage and stop it again.")
 
 
 def _digest(*items) -> str:
@@ -186,6 +192,7 @@ class Jobs:
         self.report_current = None
         self.previews = {}
         self.settings_epoch = 0
+        self.halted = ""
         self.path = root / "jobs.sqlite3"
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
@@ -218,6 +225,7 @@ class Jobs:
                     db.execute("INSERT INTO settings VALUES (1,?,?,?)",
                                (self.mode, json.dumps(DEFAULT), self.archive.tail()))
                 self._upgrade(db)
+            db.execute(DECISIONS)
             row = db.execute("SELECT * FROM settings").fetchone()
             if not row or row["mode"] != self.mode:
                 raise ValueError("Wrong AI database mode")
@@ -340,7 +348,9 @@ class Jobs:
               count(*) FILTER (WHERE state='failed') FROM jobs""").fetchone()
             backlog = self._count()
             error = self.error
-            if self.limited:
+            if self.halted:
+                error = HALTED
+            elif self.limited:
                 error = "AI paused to protect recording capacity"
             elif backlog >= MAX_QUEUE:
                 error = "AI queue full. Wait for jobs to finish."
@@ -354,53 +364,95 @@ class Jobs:
                 error = "Summary model unavailable. Prepare and verify its weights."
             return dict(settings=self.settings, models=self.models, backlog=backlog,
                         running=row[4], failed=row[5], limited=self.limited, error=error,
-                        budget=self.budget, used=self.used, working=self.working, reports=self.reports,
+                        halted=bool(self.halted), budget=self.budget, used=self.used, working=self.working, reports=self.reports,
                         model_bytes=sum(self.models.values()), rss=row[0], elapsed=row[1],
                         seconds_per_minute=60 * row[2] / row[3] if row[3] else 0)
 
+    def _decided(self, name):
+        """Record a new owner decision, inside the caller's transaction."""
+        self.db.execute("""INSERT INTO decisions VALUES (?,?)
+                ON CONFLICT(name) DO UPDATE SET token=excluded.token""",
+                        (name, secrets.token_hex(16)))
+
+    def decide(self, name):
+        with self.lock, self.db:
+            self._decided(name)
+
+    def decision(self, name):
+        with self.lock:
+            row = self.db.execute("SELECT token FROM decisions WHERE name=?", (name,)).fetchone()
+            return row["token"] if row else ""
+
+    def halt(self):
+        """Stop dispatch and imports in memory when a stop cannot be stored."""
+        self.halted = secrets.token_hex(16)
+        try:
+            self.fs.cleanup()
+        except OSError:
+            pass  # retried on every pass while halted
+
     def configure(self, changes):
         with self.lock:
-            if not isinstance(changes, dict) or "review_required" in changes:
-                raise ValueError("Invalid settings")
-            if self.settings["review_required"] and changes.get("mode") in ("demand", "selected", "all"):
-                changes = changes | {"review_required": False}
-            values = _settings(changes, self.settings)
-            scope = any(values[k] != self.settings[k] for k in ("mode", "selections"))
-            rotate = scope or values["summary"] != self.settings["summary"]
-            authorization = secrets.token_hex(16) if rotate else self.scope
-            revoked = []
-            with self.db as db:
-                if scope:
-                    cursor = self.archive.tail()
-                    db.execute("UPDATE settings SET since=?", (cursor,))
-                    # No work selected under an old authorization crosses the new boundary.
-                    db.execute("""UPDATE jobs SET state='skipped',reason='revoked',token=''
-                                  WHERE kind='speech' AND state IN ('pending','running')""")
-                if rotate:
-                    # Pending deliveries from an older scope cannot delete a
-                    # future request. Intentional suppression has its own ledger.
-                    db.execute("DELETE FROM report_changes")
-                    db.execute("UPDATE settings SET scope=?", (authorization,))
-                    revoked = [row["day"] for row in db.execute(
-                        "SELECT DISTINCT day FROM jobs WHERE kind='summary'")]
-                    db.execute("DELETE FROM jobs WHERE kind='summary'")
-                    for day in revoked:
-                        self._mark_changed(day, removed=True)
-                if values["paused"]:
-                    self._suspend()
-                db.execute("UPDATE settings SET config=?", (json.dumps(values),))
-            if values != self.settings:
-                self.settings_epoch += 1
-                self.previews.clear()
-            self.scope = authorization
-            self.settings = values
+            try:
+                return self._configure(changes)
+            except (OSError, sqlite3.Error):
+                if any(key in changes and changes[key] == value and self.settings[key] != value
+                       for key, value in (("mode", "off"), ("paused", True), ("summary", False))):
+                    self.halt()
+                raise
+
+    def _configure(self, changes):
+        if not isinstance(changes, dict) or "review_required" in changes:
+            raise ValueError("Invalid settings")
+        if self.settings["review_required"] and changes.get("mode") in ("demand", "selected", "all"):
+            changes = changes | {"review_required": False}
+        values = _settings(changes, self.settings)
+        scope = any(values[k] != self.settings[k] for k in ("mode", "selections"))
+        rotate = scope or values["summary"] != self.settings["summary"]
+        authorization = secrets.token_hex(16) if rotate else self.scope
+        revoked = []
+        with self.db as db:
             if scope:
-                self.cursor = cursor
-                self.rescan_at = None
-            for day in revoked:
-                self._announce(day)
+                # Turning off must not depend on the archive. Turning on
+                # again always starts from a new boundary.
+                cursor = self.cursor if values["mode"] == "off" else self.archive.tail()
+                db.execute("UPDATE settings SET since=?", (cursor,))
+                # No work selected under an old authorization crosses the new boundary.
+                db.execute("""UPDATE jobs SET state='skipped',reason='revoked',token=''
+                              WHERE kind='speech' AND state IN ('pending','running')""")
+            if rotate:
+                # Pending deliveries from an older scope cannot delete a
+                # future request. Intentional suppression has its own ledger.
+                db.execute("DELETE FROM report_changes")
+                db.execute("UPDATE settings SET scope=?", (authorization,))
+                revoked = [row["day"] for row in db.execute(
+                    "SELECT DISTINCT day FROM jobs WHERE kind='summary'")]
+                db.execute("DELETE FROM jobs WHERE kind='summary'")
+                for day in revoked:
+                    self._mark_changed(day, removed=True)
+            if values["paused"]:
+                self._suspend()
+            db.execute("UPDATE settings SET config=?", (json.dumps(values),))
+            if values != self.settings:
+                self._decided("settings")
+        if values != self.settings:
+            self.settings_epoch += 1
+            self.previews.clear()
+        self.scope = authorization
+        self.settings = values
+        if changes.keys() & {"mode", "paused"}:
+            self.halted = ""
+        if scope:
+            self.cursor = cursor
+            self.rescan_at = None
+        for day in revoked:
+            self._announce(day)
+        try:
             self._resources()
-            return self.status()
+        except OSError:
+            # Already saved. The next pass repeats this cleanup.
+            self.error = "AI storage or exchange fault. Check permissions and capacity."
+        return self.status()
 
     def _suspend(self):
         self.db.execute("""UPDATE jobs SET state='pending', attempts=attempts-1,
@@ -658,9 +710,11 @@ class Jobs:
             self._deliver(day)
             with self.db:
                 self.db.execute("DELETE FROM suppressed_days WHERE day=?", (day,))
+                self._decided("day:" + day)
 
     def _suppress(self, day):
         self.db.execute("INSERT OR IGNORE INTO suppressed_days VALUES (?)", (day,))
+        self._decided("day:" + day)
         self._purge_summaries(day)
         self._mark_changed(day, removed=True)
 
@@ -1107,6 +1161,10 @@ class Jobs:
 
     def _advance(self):
         active = self._active()
+        if self.halted:
+            # Storage may still refuse writes. Withdraw the files regardless.
+            self.fs.cleanup()
+            return
         if self.limited or self.settings["paused"]:
             if active:
                 with self.db:

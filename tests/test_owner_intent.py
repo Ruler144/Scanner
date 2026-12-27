@@ -1,4 +1,5 @@
 """Authenticated owner actions and queue races on disposable synthetic archives."""
+import json
 import sqlite3
 import time
 import unittest
@@ -240,6 +241,127 @@ class OwnerAPI(unittest.TestCase):
         seen = f.api("ai")["revision"]
         f.api("ai/schedule", dict(enabled=True, clock="02:00"))
         f.api("ai/settings", dict(mode="all", revision=seen), 409)
+
+    def staged_after(self, stamp=web.START + 7200):
+        """A new call arrives. How many recordings reach the worker?"""
+        f = self.f
+        f.state.archive.save(Clip(stamp, Channel(name="Training", system="Examples",
+                                  talkgroup="121", kind="trunked"), (), b"\x03\x02" * 8000))
+        f.state.jobs.tick()
+        return len(list(f.inbox.glob("*.wav")))
+
+    def test_pause_and_off_work_while_the_daily_database_is_unavailable(self):
+        f = self.f
+        for stop in (dict(paused=True), dict(mode="off"),
+                     dict(mode="off", summary=False, model="tiny.en", idle_start=-1, idle_end=-1)):
+            with self.subTest(stop=stop):
+                before = f.api("ai/settings", dict(mode="all", paused=False, summary=True))
+                f.api("ai/schedule", dict(enabled=True, clock="00:15"))
+                before = f.api("ai")
+                self.assertEqual(self.staged_after(), 1)  # one active, others pending
+                self.staged_after(web.START + 7300)
+                with self.daily_unavailable():
+                    seen = f.api("ai")
+                    self.assertEqual((seen["enabled"], seen["fault"], seen["schedule"]), (True, True, None))
+                    self.assertEqual(seen["settings"], before["settings"])
+                    f.api("ai/settings", dict(mode="demand", revision=before["revision"]), 503)
+                    f.api("ai/schedule", dict(enabled=False, clock="00:15", revision=before["revision"]), 503)
+                    # Both a page from before the fault and a fresh one can stop.
+                    stopped = f.api("ai/settings", stop | {"revision": before["revision"]})
+                    for key, value in stop.items():
+                        self.assertEqual(stopped["settings"][key], value)
+                    f.api("ai/settings", stop | {"revision": before["revision"]}, 409)
+                    f.api("ai/settings", stop)
+                    self.assertFalse(list(f.inbox.glob("*.wav")))
+                    self.assertEqual(self.staged_after(web.START + 7400), 0)
+                    f.api("ai/settings", dict(mode="all", paused=False, revision=stopped["revision"]), 503)
+                self.assertEqual(self.staged_after(web.START + 7500), 0)
+                # Durable. A restart reads the same choice.
+                config = f.state.jobs.db.execute("SELECT config FROM settings").fetchone()[0]
+                self.assertEqual({k: json.loads(config)[k] for k in stop}, stop)
+
+    def test_stop_that_cannot_be_saved_halts_processing_and_says_so(self):
+        f = self.f
+        jobs = f.state.jobs
+        for broken in ("_decided", "status"):
+            for stop in (dict(paused=True), dict(mode="off")):
+                with self.subTest(broken=broken, stop=stop):
+                    seen = f.api("ai/settings", dict(mode="all", paused=False))
+                    self.assertEqual(self.staged_after(), 1)
+                    with patch.object(jobs, broken, side_effect=sqlite3.OperationalError):
+                        f.api("ai/settings", stop | {"revision": seen["revision"]}, 503)
+                    self.assertFalse(list(f.inbox.glob("*.wav")))
+                    self.assertEqual(self.staged_after(), 0)
+                    now = f.api("ai")
+                    self.assertTrue(now["halted"])
+                    self.assertIn("could not be saved", now["error"])
+                    # Nothing but a new, explicit choice lifts it.
+                    f.api("ai/settings", dict(mode="all", revision=seen["revision"]), 409)
+                    f.api("ai/settings", dict(model="base.en"))
+                    f.api("ai/settings", dict(model="tiny.en"))
+                    self.assertEqual(self.staged_after(), 0)
+                    self.assertFalse(f.api("ai/settings", stop)["halted"])
+                    self.assertEqual(self.staged_after(), 0)
+
+    def test_off_does_not_need_the_recording_index(self):
+        f = self.f
+        f.api("ai/settings", dict(mode="all"))
+        with patch.object(f.state.archive, "tail", side_effect=sqlite3.OperationalError):
+            self.assertEqual(f.api("ai/settings", dict(mode="off"))["settings"]["mode"], "off")
+
+    def test_returning_to_an_earlier_choice_never_revives_an_old_form(self):
+        f = self.f
+        day = {"day": web.DAY}
+        self.make_report()
+        views = []
+        for _ in range(2):
+            f.api("daily/remove", day)
+            views.append(f.api("daily", day)["summary"]["revision"])
+            if len(views) == 1:
+                self.make_report()
+        f.api("daily/generate", day | {"revision": views[0]}, 409)
+        self.assertTrue(f.state.jobs.suppressed(web.DAY))
+        def cycle(path, first, second):
+            old = f.api(path, first) and f.api("ai")["revision"]
+            f.api(path, second)
+            f.api(path, first)
+            now = f.api("ai")
+            self.assertNotEqual(old, now["revision"])
+            f.api(path, second | {"revision": old}, 409)
+            self.assertEqual(f.api("ai")["revision"], now["revision"])
+        cycle("ai/settings", dict(paused=True), dict(paused=False))
+        cycle("ai/schedule", dict(enabled=False, clock="00:15"), dict(enabled=True, clock="00:15"))
+        # Saving identical values is not a new decision and rejects no one.
+        seen = f.api("ai")
+        self.assertEqual(f.api("ai/settings", dict(paused=True))["revision"], seen["revision"])
+
+    def test_unchanged_settings_cannot_refresh_an_old_schedule_form(self):
+        f = self.f
+        f.api("ai/settings", dict(summary=True))
+        f.api("ai/schedule", dict(enabled=True, clock="00:15"))
+        old = f.api("ai")
+        same = {k: old["settings"][k] for k in ("mode", "summary", "model", "idle_start", "idle_end")}
+        f.api("ai/schedule", dict(enabled=False, clock="00:15"))
+        f.api("ai/settings", same | {"revision": old["revision"]}, 409)
+        # The reply to the first half of a save is fixed before another tab acts.
+        seen = f.api("ai")["revision"]
+        f.api("ai/schedule", dict(enabled=True, clock="02:00"))
+        f.api("ai/schedule", dict(enabled=True, clock="01:15", revision=seen), 409)
+
+    def test_report_can_be_removed_while_the_daily_database_is_unavailable(self):
+        f = self.f
+        day = {"day": web.DAY}
+        old = self.make_report()
+        f.api("daily/generate", day | {"revision": old})
+        f.worker_result([0]) if f.state.jobs.status()["backlog"] else None
+        seen = f.api("daily", day)["summary"]["revision"]
+        with self.daily_unavailable():
+            f.api("daily/remove", day | {"revision": old}, 409)
+            f.api("daily/remove", day | {"revision": seen})
+            self.assertTrue(f.state.jobs.suppressed(web.DAY))
+            f.api("daily/remove", day | {"revision": seen}, 409)
+        f.state.jobs.tick()
+        self.assertEqual(f.api("daily", day)["summary"]["state"], "idle")
 
     def test_stale_form_rejected_after_moved_or_identical_recreation(self):
         f = self.f

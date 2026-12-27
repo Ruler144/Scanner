@@ -151,6 +151,15 @@ def stop():
         raise Problem("Relay is still running. Check radio and worker in the sds-private project.")
 
 
+def receives_on(container, address):
+    """Whether this container itself publishes the audio port on that address."""
+    item = next(item for item in json.loads(docker("inspect", "--type", "container", container))
+                if item["Id"] == container)
+    ports = (item.get("NetworkSettings") or {}).get("Ports") or {}
+    return any((bound.get("HostIp"), bound.get("HostPort")) == (address, str(RTP_PORT))
+               for bound in ports.get(f"{RTP_PORT}/udp") or ())
+
+
 def port_free(kind, address, port):
     with socket.socket(socket.AF_INET, kind) as sock:
         if kind == socket.SOCK_STREAM:
@@ -453,7 +462,8 @@ def start(mode, ai=False):
         # before stopping anything that still records.
         if not port_free(socket.SOCK_DGRAM, pair[1], 0):
             raise Problem(f"{pair[1]} is no longer an address of this NAS. Nothing was changed. {SCANNER_HELP}")
-        if (active.get("radio", ("",))[0] != "hardware"
+        owner, container = active.get("radio", ("", ""))
+        if (not (owner == "hardware" and receives_on(container, pair[1]))
                 and not port_free(socket.SOCK_DGRAM, pair[1], RTP_PORT)):
             raise Problem(f"Another program uses UDP port {RTP_PORT}. Nothing was changed.")
     if (any(owner != mode for owner, _ in active.values())

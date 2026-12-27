@@ -33,6 +33,11 @@ loud good ready go ahead proceed hold return station channel command operations
 CHANNEL_FIELDS = ("kind", "system", "name", "talkgroup", "hz", "department", "modulation")
 
 
+def half(*seen):
+    """One 128-bit half of a displayed revision."""
+    return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()[:32]
+
+
 def chicago(now=None):
     return datetime.fromtimestamp(time.time() if now is None else now, CENTRAL)
 
@@ -187,6 +192,9 @@ class Daily:
                     raise ValueError("Invalid Chicago clock")
                 old = db.execute("SELECT * FROM schedule").fetchone()
                 progress = db.execute("SELECT * FROM progress").fetchone()
+                if (bool(old["enabled"]), old["clock"]) != (enabled, clock):
+                    # Recorded first. If this save fails, open forms are merely old.
+                    self.jobs.decide("schedule")
                 if enabled and (not old["enabled"] or old["clock"] != clock
                                 or progress["scope"] != self.jobs.scope):
                     local = chicago()
@@ -479,11 +487,16 @@ class Daily:
         return None
 
     def revision(self, day, row=None):
-        """Identify the report an owner saw: its request and published version."""
+        """Identify the report an owner saw: the last decision, then what was shown."""
         with self.jobs.lock:
             row = row or self._report(day)
-            seen = [row["request_id"], row["version"]] if row else [self.jobs.suppressed(day)]
-            return hashlib.sha256(json.dumps([day, self.jobs.scope, *seen]).encode()).hexdigest()
+            seen = [row["request_id"], row["version"]] if row else []
+            return self.decision(day) + half(day, self.jobs.scope, *seen)
+
+    def decision(self, day):
+        """The part of the revision that needs only the Jobs database."""
+        with self.jobs.lock:
+            return half(day, self.jobs.scope, self.jobs.decision("day:" + day))
 
     def view(self, day, filters=None, offset=0):
         # Bound work across tabs. This path never touches the capture thread.
