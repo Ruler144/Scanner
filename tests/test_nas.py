@@ -256,6 +256,28 @@ class LifecycleTests(unittest.TestCase):
                 nas.main()
             self.assertFalse(self.stops)
 
+    def test_inactive_leftover_from_another_folder_does_not_strand_a_live_service(self):
+        for status in ("created", "exited", "dead"):
+            for ours in ("radio", "worker"):
+                with self.subTest(status=status, ours=ours):
+                    self.items.clear()
+                    self.stops.clear()
+                    self.add("worker" if ours == "radio" else "radio", "demo", status, folder="/another/project")
+                    # Starting could replace the leftover, so it still refuses.
+                    with self.assertRaisesRegex(nas.Problem, "different folder"):
+                        nas.active_services()
+                    self.add(ours, "demo")
+                    nas.main()
+                    self.assertEqual(self.stops, [("demo", ours == "worker", {ours})])
+        for status in ("running", "restarting", "paused"):
+            self.items.clear()
+            self.stops.clear()
+            self.add("radio", "demo", status, folder="/another/project")
+            self.add("worker", "demo")
+            with self.assertRaisesRegex(nas.Problem, "different folder"):
+                nas.main()
+            self.assertFalse(self.stops)
+
     def test_switch_or_disable_ai_stops_old_services_before_firewall(self):
         for source, target, names, ai in (
                 ("demo", "hardware", ["radio", "worker"], True),

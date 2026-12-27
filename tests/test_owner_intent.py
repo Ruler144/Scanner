@@ -56,6 +56,48 @@ class OwnerAPI(unittest.TestCase):
         f.worker_result([web.SPAN])
         self.assertEqual(f.api(f.path)["state"], "usable")
 
+    def test_refused_request_in_an_exposed_folder_changes_nothing(self):
+        f = self.f
+        folder = f.state.archive.path(f.clip).parent
+        def refused(action, before):
+            folder.chmod(0o750)
+            try:
+                f.act(action, seen=before, code=503)
+                f.state.jobs.tick()
+            finally:
+                folder.chmod(0o700)
+            self.assertEqual(f.api(f.path), before)
+            f.state.jobs.tick()
+            self.assertFalse(list(f.inbox.glob("*.wav")))
+            self.assertEqual(f.api(f.path), before)
+        refused("queue", f.api(f.path))
+        f.act("queue")
+        refused("queue", f.act("remove"))
+        f.act("queue")
+        f.worker_result([])
+        f.worker_result([])
+        failed = f.api(f.path)
+        self.assertEqual(failed["state"], "failed")
+        refused("retry", failed)
+        self.assertEqual(f.act("retry", seen=failed)["state"], "pending")
+
+    def test_calls_recorded_in_an_exposed_folder_are_processed_once_it_is_private(self):
+        f = self.f
+        f.api("ai/settings", {"mode": "all"})
+        jobs, archive = f.state.jobs, f.state.archive
+        folder = archive.path(f.clip).parent
+        folder.chmod(0o750)
+        try:
+            key = archive.save(Clip(web.START + 7200, Channel(name="Training", system="Examples",
+                                    talkgroup="121", kind="trunked"), (), b"\x03\x02" * 8000))
+            jobs.tick()
+            self.assertIsNone(jobs._speech(key))
+        finally:
+            folder.chmod(0o700)
+        jobs.rescan_at = 0
+        jobs.tick()
+        self.assertIsNotNone(jobs._speech(key))
+
     def test_skipped_removed_and_cancelled_versions_cannot_be_replayed(self):
         f = self.f
         fresh = f.api(f.path)

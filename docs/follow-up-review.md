@@ -50,6 +50,8 @@ A second review of a525e12 reproduced all four original findings on a8e2ccd and 
 
 - **A permission change stopped recording.** The new directory check also required mode 0700 before every write. If the archive folder's access was loosened while Relay ran, every later call was dropped. Recording, playback, bookmarks and capacity now require only the same directory. The console shows a warning until the folder is private again. Startup still refuses a folder that is not private. Verifying, showing or permanently revoking transcripts still requires the same directory with private access, so nothing is deleted on the evidence of a folder that others could alter.
 - **Stop could refuse its own containers.** Compose records the folder path as typed. Starting Relay through a symlink made `nas.py stop` report a different owner and leave the services running. Folders are now compared by identity. Missing and different folders are still refused.
+- **A refused request could still take effect.** With the first correction above in place, Transcribe or Retry in a loosened folder saved the change and then returned 503. After the folder was private again, removed or failed work ran without a new request. Both now fail before anything changes. Calls recorded meanwhile are picked up automatically later.
+- **An old stopped container could block Stop.** A stopped container left by another folder made `nas.py stop` refuse to stop a live service of its own. Stop now ignores containers that are not running. It still refuses if another folder's container is active, and Start still refuses either way because it could replace the leftover.
 
 ## Files changed
 

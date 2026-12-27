@@ -417,6 +417,9 @@ class Jobs:
             "SELECT * FROM jobs WHERE source=? AND kind='speech'", (key,)).fetchone()
 
     def _signature(self, clip, *, legacy=False):
+        # Recording tolerates a loosened folder. Admitting its audio for
+        # processing does not, and must fail before any job is changed.
+        self.archive.ensure_private()
         info = self.archive.wav_stat(clip["id"])
         check_file(info, MAX_WAV)
         # Btrfs, LVM and similar volumes can get a new device number on every

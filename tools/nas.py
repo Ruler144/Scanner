@@ -84,8 +84,12 @@ def same_folder(path):
         return False
 
 
-def active_services():
-    """Return live recorder/worker IDs and modes, excluding setup and probe runs."""
+def active_services(*, stopping=False):
+    """Return live recorder/worker IDs and modes, excluding setup and probe runs.
+
+    Starting can replace an exited container, so its owner matters too. A stop
+    does not touch one, so a leftover must not keep a live service running.
+    """
     ids = docker("ps", "--all", "--quiet", "--no-trunc",
                  "--filter", f"label=com.docker.compose.project={PROJECT_NAME}",
                  "--filter", "label=com.docker.compose.oneoff=False").split()
@@ -100,11 +104,14 @@ def active_services():
                 or labels.get("com.docker.compose.oneoff") != "False"
                 or service not in ("radio", "worker")):
             continue
+        inactive = item["State"]["Status"] in ("created", "exited", "dead")
+        if stopping and inactive:
+            continue
         # Compose selects by project and service. A colliding project name
         # from another checkout must never authorize a stop or a replacement.
         if not same_folder(labels.get("com.docker.compose.project.working_dir")):
             raise Problem("A different folder owns the sds-private project. Check Docker before continuing.")
-        if item["State"]["Status"] in ("created", "exited", "dead"):
+        if inactive:
             continue
         modes = [v.partition("=")[2] for v in config["Env"] if v.startswith("RADIO_MODE=")]
         if len(modes) != 1 or modes[0] not in deploy.BASE or service in services:
@@ -119,7 +126,7 @@ def running_mode():
 
 def stop():
     """Stop only Relay services, respecting their own configured grace periods."""
-    active = active_services()
+    active = active_services(stopping=True)
     for mode in deploy.BASE:
         names = [name for name, (owner, _) in active.items() if owner == mode]
         if not names:
@@ -140,7 +147,7 @@ def stop():
         else:
             run, _ = deploy.compose_runner(mode, config, ai)
             run("stop", *names)
-    if active_services():
+    if active_services(stopping=True):
         raise Problem("Relay is still running. Check radio and worker in the sds-private project.")
 
 
