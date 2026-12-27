@@ -154,6 +154,9 @@ class SegmentTests(TestCase):
         self.seg.status(NORTH.xml(True), .08)
         self.frame(.08, noise)
         self.frame(.74, noise)
+        # Faint sound after the end delay waits for the report that places it.
+        self.assertEqual(self.clips, [])
+        self.seg.status(NORTH.xml(True), .76)
         self.assertEqual(len(self.clips), 1)
         clip = self.clips[0]
         self.assertAlmostEqual(clip.start, 1_700_000_000.02, places=5)

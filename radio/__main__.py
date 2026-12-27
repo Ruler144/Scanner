@@ -86,6 +86,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        # Uvicorn replays Ctrl+C after lifespan shutdown and queue drainage.
+        sys.exit(130)
     except FileExistsError:
         sys.exit("Owner file already exists. Setup refuses to overwrite it.")
     except (ValueError, KeyError, RuntimeError) as error:

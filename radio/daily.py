@@ -33,6 +33,11 @@ loud good ready go ahead proceed hold return station channel command operations
 CHANNEL_FIELDS = ("kind", "system", "name", "talkgroup", "hz", "department", "modulation")
 
 
+def half(*seen):
+    """One 128-bit half of a displayed revision."""
+    return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()[:32]
+
+
 def chicago(now=None):
     return datetime.fromtimestamp(time.time() if now is None else now, CENTRAL)
 
@@ -187,6 +192,9 @@ class Daily:
                     raise ValueError("Invalid Chicago clock")
                 old = db.execute("SELECT * FROM schedule").fetchone()
                 progress = db.execute("SELECT * FROM progress").fetchone()
+                if (bool(old["enabled"]), old["clock"]) != (enabled, clock):
+                    # Recorded first. If this save fails, open forms are merely old.
+                    self.jobs.decide("schedule")
                 if enabled and (not old["enabled"] or old["clock"] != clock
                                 or progress["scope"] != self.jobs.scope):
                     local = chicago()
@@ -218,10 +226,13 @@ class Daily:
         with self.jobs.lock:
             if not self.jobs.settings["summary"] or self.jobs.settings["mode"] == "off":
                 raise ValueError("Enable summaries first")
-            self.jobs.allow_summaries(day)
             self.jobs.begin_report(day)
             with private_db(self.path) as db:
                 self._request(db, day, True)
+            # Lift an earlier removal last. If the request could not be saved,
+            # or Relay stops in between, the day stays blocked and the unused
+            # request is discarded on the next pass.
+            self.jobs.allow_summaries(day)
         self.wake.set()
 
     def _run(self):
@@ -475,6 +486,18 @@ class Daily:
                 return result
         return None
 
+    def revision(self, day, row=None):
+        """Identify the report an owner saw: the last decision, then what was shown."""
+        with self.jobs.lock:
+            row = row or self._report(day)
+            seen = [row["request_id"], row["version"]] if row else []
+            return self.decision(day) + half(day, self.jobs.scope, *seen)
+
+    def decision(self, day):
+        """The part of the revision that needs only the Jobs database."""
+        with self.jobs.lock:
+            return half(day, self.jobs.scope, self.jobs.decision("day:" + day))
+
     def view(self, day, filters=None, offset=0):
         # Bound work across tabs. This path never touches the capture thread.
         if not self.render_lock.acquire(blocking=False):
@@ -554,7 +577,8 @@ class Daily:
         summary = {k: row[k] if row else 0 for k in (
             "sent", "batches", "failed", "completed", "version", "sources", "partial", "ranked",
             "omitted", "abstentions")}
-        summary.update(state=row["state"] if row else "idle", highlights=highlights)
+        summary.update(state=row["state"] if row else "idle", highlights=highlights,
+                       revision=self.revision(day, row) if self.jobs else "")
         return dict(day=day, start=start, end=end, today=day == chicago().date().isoformat(),
                     count=count, total=total, seconds=samples/8000, bookmarked=bookmarks,
                     crossing=crossing, flagged=flagged, categories=categories, full_categories=full_categories,

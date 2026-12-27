@@ -75,7 +75,7 @@ If `relay-radio-1` keeps restarting, its log says why. `Cannot verify radio cgro
 | After a NAS restart | Rules are gone until you run a command | Rules return first. Relay tests them and refuses to start without them. |
 | Web page | On the NAS itself, shared by your existing Tailscale | No NAS port at all. Its own Tailscale device. |
 | Check of the NAS before installing | Yes | **No.** A NAS that does not qualify shows an error in the log instead. |
-| Tested backup and restore tool | Yes | **No.** [The backup tool](backups.md) needs SSH. Without it, a failed disk or deleted volume loses the recordings. |
+| Tested backup and restore tool | Yes | **No.** [The backup tool](backups.md) needs SSH. Without it, a failed disk or deleted volume loses the recordings, so do not let this be your only copy of anything important. |
 | Local transcription | Optional | **Not included** |
 | Source of the program | Built on your NAS from the source | Built from the same source by GitHub and downloaded. You trust GitHub's build and your GitHub account. |
 

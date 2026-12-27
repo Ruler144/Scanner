@@ -1,6 +1,6 @@
 "use strict";
 // The server supplies Chicago dates and UTC boundaries. Phone time never sets scope.
-let dayRequest = 0, reportOffset = 0, reportClock;
+let dayRequest = 0, reportOffset = 0, reportClock, reportRevision = "";
 function clearDaily() {
   dayRequest++;
   clearTimeout(reportClock);
@@ -112,9 +112,10 @@ function daySummary(data, ai, scope) {
   if (Object.keys(scope).length) help.push("Actions below apply to the entire day within your transcription settings.");
   label("dayHelp",help.join(" "),s.failed ? "fail" : partial ? "warn" : "");
   $("generate").textContent = data.today && s.state !== "idle" ? "Refresh today" : "Generate now";
-  $("generate").disabled = !capable || !data.total || s.state === "pending";
+  $("generate").disabled = !capable || !s.revision || !data.total || s.state === "pending";
   $("fillDay").disabled = !active || ai.settings.paused || !ai.models[ai.settings.model] || ai.limited;
   $("forgetDay").hidden = s.state === "idle";
+  $("forgetDay").disabled = !s.revision;
   $("breakdown").replaceChildren(...[
     ["Usable",c.usable],["Silence",c.silent],["Unintelligible",c.unclear],["Pending",c.pending],
     ["Failed",c.failed],["Skipped or not requested",c.skipped],["Total",data.count]
@@ -169,6 +170,7 @@ async function dailyView() {
     if (data.fault) lines.push("Processing unavailable. Derived results may be missing.");
     label("coverage",lines.join(" "),data.fault || h.dropped ? "warn" : "");
     dayActivity(data,scope);
+    reportRevision = data.summary.revision;
     daySummary(data,ai,scope);
     $("dailyData").hidden = false;
     if (data.summary.state === "pending" || data.stale || c.pending) reportClock = setTimeout(() => {
@@ -182,6 +184,7 @@ async function dailyView() {
   }
 }
 function changeDay(date) {
+  reportRevision = "";
   $("reportDate").value = date;
   $("scope").replaceChildren(new Option("All channels",""));
   $("dailyData").hidden = true;
@@ -189,12 +192,22 @@ function changeDay(date) {
   dailyView();
 }
 async function reportAction(action) {
-  const day = $("reportDate").value;
+  const day = $("reportDate").value, revision = reportRevision;
+  if (!revision) return;
   if (action === "remove" && !window.confirm("Remove this day's selections and prevent automatic regeneration? Audio and transcripts stay saved.")) return;
+  // One decision per displayed report. Every refresh supplies a new one.
+  reportRevision = "";
+  $("generate").disabled = $("forgetDay").disabled = true;
   try {
-    await request("daily/"+action,{day});
+    await request("daily/"+action,{day,revision});
     if (day === $("reportDate").value) dailyView();
-  } catch { label("dayHelp","Action unavailable. Check model setup, processing and storage.","fail"); }
+  } catch (error) {
+    if (day !== $("reportDate").value) return;
+    clearTimeout(reportClock);
+    label("dayHelp",error.message === "409" ?
+      "Nothing changed. The report is different from the one shown, or summaries are unavailable. Update the view and review it first." :
+      "Could not confirm the action. Check model setup, processing and storage, then update the view.","fail");
+  }
 }
 $("scope").onchange = () => { reportOffset = 0; dailyView(); };
 $("reportDate").onchange = () => { if ($("reportDate").validity.valid) changeDay($("reportDate").value); };

@@ -10,8 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from tests.actions import perform
 from radio.archive import Archive
-from radio.jobs import CHICAGO, Jobs, _scheduled
+from radio.jobs import CHICAGO, Conflict, Jobs, _scheduled
 from radio.model import Channel, Clip
 
 STAMP = datetime(2026, 11, 1, 1, 10, tzinfo=CHICAGO).timestamp()
@@ -72,7 +73,7 @@ class JobTests(unittest.TestCase):
     def begin(self):
         self.jobs.configure({"mode":"demand"})
         key = self.record()
-        self.jobs.action(key, "queue")
+        perform(self.jobs, key, "queue")
         self.jobs.tick()
         return key, self.staged()
 
@@ -90,7 +91,7 @@ class JobTests(unittest.TestCase):
         old = self.record()
         self.assertEqual(self.jobs.status()["settings"]["mode"], "off")
         with self.assertRaises(ValueError):
-            self.jobs.action(old, "queue")
+            perform(self.jobs, old, "queue")
         self.jobs.configure(dict(mode="selected", selections=[dict(kind="trunked", system="Synthetic", talkgroup="121")]))
         skipped = self.record(tg="222")
         excluded = self.record(flags=("encrypted",))
@@ -100,7 +101,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.jobs.status()["backlog"], 1)
         for key in [excluded, skipped]:
             with self.assertRaises(ValueError):
-                self.jobs.action(key, "queue")
+                perform(self.jobs, key, "queue")
         self.assertEqual(self.jobs.transcript(old)["state"], "skipped")
         self.jobs.configure({"mode": "off"})
         self.clean()
@@ -137,7 +138,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.jobs.matching("<unit FOUR>", [key]), {key})
         self.assertEqual(self.jobs.status()["seconds_per_minute"], 120)
         self.assertEqual(self.jobs.status()["rss"], 10)
-        self.jobs.action(key, "remove")
+        perform(self.jobs, key, "remove")
         self.assertEqual(self.removed, ["2026-11-01"])
         self.jobs.close()
         self.jobs = self.open()
@@ -147,7 +148,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.jobs.backfill(STAMP-1, STAMP+1, True, session="test",
                                             approval=preview["approval"])["queued"], 0)
         self.assertTrue(self.archive.path(key).exists())
-        self.jobs.action(key, "queue")
+        perform(self.jobs, key, "queue")
         self.assertEqual(self.jobs.status()["backlog"], 1)
 
     def test_invalid_results_fail_then_manual_retry(self):
@@ -160,8 +161,9 @@ class JobTests(unittest.TestCase):
         self.jobs.tick()
         self.assertEqual(self.jobs.transcript(key)["state"], "failed")
         self.clean()
-        self.jobs.action(key, "retry")
-        self.jobs.action(key, "retry")
+        perform(self.jobs, key, "retry")
+        with self.assertRaises(Conflict):
+            perform(self.jobs, key, "retry")
         self.assertEqual(self.jobs.status()["backlog"], 1)
         self.jobs.tick()
         self.reply(self.staged(), data=[], status="unintelligible")
@@ -200,7 +202,7 @@ class JobTests(unittest.TestCase):
         self.jobs.deadline = time.monotonic() - 1
         self.jobs.tick()
         self.assertNotEqual(active["token"], self.staged()["token"])
-        self.jobs.action(key, "cancel")
+        perform(self.jobs, key, "cancel")
         self.clean()
         self.reply(active)
         self.jobs.tick()
@@ -212,9 +214,9 @@ class JobTests(unittest.TestCase):
         self.jobs.configure(dict(mode="demand"))
         one, two = self.record(), self.record()
         with patch("radio.jobs.MAX_QUEUE", 1):
-            self.jobs.action(one, "queue")
+            perform(self.jobs, one, "queue")
             with self.assertRaises(ValueError):
-                self.jobs.action(two,"queue")
+                perform(self.jobs, two,"queue")
         self.jobs.tick()
         self.assertEqual(self.jobs.status()["models"], {})
         self.clean()
@@ -257,7 +259,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual(request(), dict(state="usable",output=[0]))
         self.jobs.correct(key, 0, "Unit three", self.jobs.transcript(key)["revision"])
         self.assertEqual(request()["state"], "failed")
-        self.jobs.action(key, "remove")
+        perform(self.jobs, key, "remove")
         self.clean()
         self.assertEqual(request()["state"], "failed")
 
@@ -273,7 +275,7 @@ class JobTests(unittest.TestCase):
         self.reply(next_job).chmod(0o644)
         self.jobs.tick()
         self.assertEqual(self.jobs.transcript(key)["state"], "failed")
-        self.jobs.action(key, "retry")
+        perform(self.jobs, key, "retry")
         self.jobs.tick()
         private(self.reply(self.staged()), b" " * 262145)
         self.jobs.tick()
@@ -332,7 +334,7 @@ class JobTests(unittest.TestCase):
         self.ready(hashes={"tiny.en": "b"*64, "qwen": "a"*64})
         self.jobs.tick()
         self.assertEqual(self.jobs.transcript(key)["state"], "failed")
-        self.jobs.action(key, "retry")
+        perform(self.jobs, key, "retry")
         self.jobs.tick()
         self.assertEqual(self.staged()["sha256"], "b"*64)
         self.reply(self.staged())
@@ -355,9 +357,9 @@ class JobTests(unittest.TestCase):
         before = self.archive.get(key)
         self.reply(job, data=[{"start":False, "end":0.25, "text":"invalid"}])
         self.jobs.tick()
-        self.jobs.action(key, "cancel")
+        perform(self.jobs, key, "cancel")
         with patch("radio.jobs.Exchange.stage", side_effect=OSError("out of space")):
-            self.jobs.action(key,"queue")
+            perform(self.jobs, key,"queue")
             self.jobs.tick()
             self.jobs.tick()
         self.clean()
@@ -411,8 +413,8 @@ class JobTests(unittest.TestCase):
         def unavailable(_):
             raise OSError
         self.jobs.on_remove = unavailable
-        with self.assertRaises(OSError):
-            self.jobs.action(key, "remove")
+        self.assertTrue(perform(self.jobs, key, "remove")["removed"])
+        self.assertIn("refresh delayed", self.jobs.status()["error"])
         self.clean()
         self.assertTrue(self.jobs.transcript(key)["removed"])
         self.jobs.tick()
@@ -461,7 +463,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual(request("Request assistance"), "pending")
         self.jobs.tick()
         old = self.staged()
-        self.jobs.action(key, "remove")
+        perform(self.jobs, key, "remove")
         self.clean()
         self.reply(old, data=[0])
         self.jobs.tick()
@@ -550,7 +552,7 @@ class JobTests(unittest.TestCase):
         self.jobs.configure({"mode": "demand"})
         key = self.record()
         clip = self.archive.get(key)
-        self.jobs.action(key, "queue")
+        perform(self.jobs, key, "queue")
         current, legacy = self.jobs._signature(clip), self.jobs._signature(clip, legacy=True)
         path = self.archive.path(key)
         info = path.lstat()
@@ -558,7 +560,7 @@ class JobTests(unittest.TestCase):
             def lstat(self, **changes):
                 fields = {k: getattr(info, k) for k in dir(info) if k.startswith("st_")}
                 return SimpleNamespace(**fields | {"st_dev": info.st_dev + 1} | changes)
-        with patch.object(self.archive, "path", return_value=Remounted()):
+        with patch.object(self.archive, "wav_stat", side_effect=lambda key: Remounted().lstat()):
             self.assertEqual(self.jobs._signature(clip), current)
             self.assertNotEqual(self.jobs._signature(clip, legacy=True), legacy)
             self.assertIsNotNone(self.jobs._valid_source(self.jobs._speech(key)))

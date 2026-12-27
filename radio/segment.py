@@ -234,6 +234,22 @@ class Segmenter:
             del self._lead[:len(self._lead) - self._pre]
         self._lead_gap = self._pre if gap else max(0, self._lead_gap - len(pcm))
 
+    def _quiet_reply(self, frame: _Frame, state: str, ch: Channel) -> None:
+        """Sound after a confirmed mute may already be the next speaker."""
+        if state == "onset":
+            # The next report announced who is speaking. Start their recording
+            # at the first sound, or clear the unit if either one is unknown.
+            if any(frame.pcm) and ch.unit != self._clip.unit:
+                self._check_metadata(ch)
+                if self._clip is None:
+                    self._quiet_since = None
+                    self._begin(frame.utc, ch, state)
+        elif _signal(frame, "receiving"):
+            # Loud enough for an open squelch, but muted at both reports. Keep
+            # it here. The flag hides the unit, as nothing shows who spoke. The
+            # stored unit can still split off a different one announced later.
+            self._flags.add("unit_uncertain")
+
     def _consume(self, frame: _Frame, state: str, ch: Channel, *, tail: bool = False) -> None:
         self._expire_tail(frame.arrival)
         if ((tail or state in ("stale", "uncertain")) and self._clip is not None
@@ -258,8 +274,11 @@ class Segmenter:
             self._check_metadata(ch)
             self._quiet_since = None
             self._muted = False
-        elif self._quiet_since is None:
-            self._quiet_since = frame.arrival
+        else:
+            if self._muted and self._clip and state in ("onset", "quiet"):
+                self._quiet_reply(frame, state, ch)
+            if self._quiet_since is None:
+                self._quiet_since = frame.arrival
 
         offset = 0
         while offset < len(frame.pcm):
@@ -301,7 +320,9 @@ class Segmenter:
         if self.state != "stale" and now - self._last_status >= STALE:
             self._transition(Snapshot(Channel(), "stale"), now)
         if self._clip and self._quiet_since is not None and now - self._quiet_since >= self._delay:
-            if not any(_signal(f, self.state) for f in self._pending):
+            # Sound below the recording threshold still needs a second report.
+            # It may belong to the next channel or precede an exclusion.
+            if not any(any(f.pcm) for f in self._pending):
                 self._resolve(None, now)
                 self._expire_tail(now)
         self._last_audio = now

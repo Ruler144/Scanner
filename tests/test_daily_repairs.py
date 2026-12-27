@@ -5,6 +5,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
+from tests.actions import perform
 from radio.daily import Daily, _migrate, boundaries
 from radio.health import Health, private_db
 from tests import test_daily as days
@@ -38,7 +39,7 @@ class RequestTests(unittest.TestCase):
 
     def transcribe(self, key):
         f = self.f
-        f.jobs.action(key, "queue")
+        perform(f.jobs, key, "queue")
         f.jobs.tick()
         f.reply(f.staged(), data=[dict(start=.25, end=.5, text=SAFE)])
         f.jobs.tick()
@@ -172,8 +173,7 @@ class RequestTests(unittest.TestCase):
         old = f.staged()
         # Crash between the authorization commit and cross-database cleanup.
         with patch.object(f.jobs, "_deliver", side_effect=sqlite3.OperationalError):
-            with self.assertRaises(sqlite3.OperationalError):
-                f.jobs.configure(SELECTED)
+            f.jobs.configure(SELECTED)
         self.restart()
         self.assertIsNone(self.daily._report(DAY))
         self.assertTrue(f.jobs.suppressed("2025-02-19"))

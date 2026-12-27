@@ -11,10 +11,11 @@ import unittest
 from unittest.mock import patch
 
 from radio import archive
+from tests.actions import perform
 from radio.daily import Daily, boundaries
 from radio.health import Health, private_db
 from radio.jobfiles import read as real_read
-from radio.jobs import Jobs
+from radio.jobs import Conflict, Jobs
 from radio.model import Channel, Clip
 from tests import test_jobs
 
@@ -37,7 +38,7 @@ class RecoveryTests(unittest.TestCase):
         self.attach()
         self.jobs.configure(dict(mode="demand", summary=True))
         self.key = self.record(STAMP)
-        self.jobs.action(self.key, "queue")
+        perform(self.jobs, self.key, "queue")
 
     def attach(self):
         self.daily = Daily(self.root, self.archive, self.health)
@@ -99,11 +100,11 @@ class RecoveryTests(unittest.TestCase):
         self.jobs.next_sweep = self.jobs.sweep = 0
         failures = []
         original = archive._file
-        def intermittent(path, flags):
+        def intermittent(path, flags, directory):
             if path == wav and not failures:
                 failures.append(errno.EIO)
                 raise OSError(errno.EIO, "brief interruption")
-            return original(path, flags)
+            return original(path, flags, directory)
         with patch.object(archive, "_file", side_effect=intermittent):
             self.jobs.tick()
         self.assertEqual(failures, [errno.EIO])
@@ -116,10 +117,12 @@ class RecoveryTests(unittest.TestCase):
 
     def test_removal_during_storage_warning_survives_recovery(self):
         self.complete()
+        seen = self.jobs.transcript(self.key)
         self.jobs.next_sweep = self.jobs.sweep = 0
         with patch.object(self.jobs, "_signature", side_effect=OSError(errno.EIO, "read")):
             self.jobs.tick()
-            self.assertTrue(self.jobs.action(self.key, "remove")["removed"])
+            self.assertTrue(self.jobs.action(self.key, "remove", revision=seen["revision"],
+                                             state=seen["state"])["removed"])
         self.restart()
         self.jobs.tick()
         self.assertTrue(self.jobs.suppressed(DAY))
@@ -128,7 +131,7 @@ class RecoveryTests(unittest.TestCase):
 
     def test_unavailable_dispatch_does_not_starve_the_next_job(self):
         other = self.record(STAMP+2)
-        self.jobs.action(other, "queue")
+        perform(self.jobs, other, "queue")
         original = self.jobs._signature
         def intermittent(clip):
             if clip["id"] == self.key:
@@ -146,23 +149,172 @@ class RecoveryTests(unittest.TestCase):
 
     def test_unreachable_directory_is_not_confirmation_of_unlink(self):
         self.complete()
-        folder = self.archive.path(self.key).parent
-        moved = folder.with_name("temporarily-moved")
-        folder.rename(moved)
-        folder.mkdir(mode=0o700)
-        try:
-            self.jobs.next_sweep = self.jobs.sweep = 0
-            self.jobs.tick()
-        finally:
-            folder.rmdir()
-            moved.rename(folder)
-        self.assertEqual(len(self.jobs.transcript(self.key)["edits"]), 1)
+        self.archive.bookmark(self.key, True)
         path = self.archive.path(self.key)
+        before = self.jobs.transcript(self.key)
+        report = self.report()
+        original = path.read_bytes()
+        folder, moved = path.parent, path.parent.with_name("temporarily-moved")
+        for substitute in (None, b"", original, original[:-2] + b"ab"):
+            with self.subTest(replacement="identical" if substitute == original else
+                              "changed" if substitute else "empty" if substitute == b"" else "missing"):
+                folder.rename(moved)
+                try:
+                    if substitute is not None:
+                        folder.mkdir(mode=0o700)
+                    if substitute:
+                        test_jobs.private(path, substitute)
+                    self.jobs.next_sweep = self.jobs.sweep = 0
+                    self.jobs.tick()
+                    with self.assertRaises(OSError):
+                        self.jobs.transcript(self.key)
+                    with self.assertRaises(OSError):
+                        self.jobs.matching("assistance", [self.key])
+                    with self.assertRaises(KeyError):
+                        self.archive.path(self.key)
+                    self.assertFalse(self.report()["items"])
+                    self.assertFalse(self.jobs.suppressed(DAY))
+                    with self.assertRaises(OSError):
+                        self.archive.bookmark(self.key, False)
+                    with self.assertRaises(OSError):
+                        self.record(STAMP+3)
+                finally:
+                    if substitute:
+                        path.unlink()
+                    if substitute is not None:
+                        folder.rmdir()
+                    moved.rename(folder)
+                self.assertEqual(self.jobs.transcript(self.key), before)
+                self.assertEqual(len(before["edits"]), 1)
+                self.assertTrue(self.archive.get(self.key)["bookmarked"])
+                self.assertEqual(self.report()["items"], report["items"])
+                self.assertEqual(self.report()["summary"], report["summary"])
+                self.assertEqual(path.read_bytes(), original)
+        self.record(STAMP+3)
         path.unlink()
         self.jobs.next_sweep = self.jobs.sweep = 0
         self.jobs.tick()
         self.assertTrue(self.jobs.transcript(self.key)["removed"])
         self.assertTrue(self.jobs.suppressed(DAY))
+
+    def test_exposed_directory_withholds_text_and_defers_every_revocation(self):
+        self.complete()
+        before = self.jobs.transcript(self.key)
+        path = self.archive.path(self.key)
+        original = path.read_bytes()
+        for mode in (0o750, 0o770, 0o701):
+            for change in ("none", "altered", "unlinked"):
+                with self.subTest(mode=oct(mode), change=change):
+                    path.parent.chmod(mode)
+                    try:
+                        if change == "altered":
+                            path.write_bytes(original[:-2] + b"ab")
+                        elif change == "unlinked":
+                            path.unlink()
+                        self.jobs.next_sweep = self.jobs.sweep = 0
+                        self.jobs.tick()
+                        with self.assertRaises(OSError):
+                            self.jobs.transcript(self.key)
+                        self.assertFalse(self.jobs.suppressed(DAY))
+                    finally:
+                        test_jobs.private(path, original)
+                        path.parent.chmod(0o700)
+                    self.assertEqual(self.jobs.transcript(self.key), before)
+
+    def test_directory_swap_during_digest_or_staging_never_reads_the_substitute(self):
+        self.complete()
+        before = self.jobs.transcript(self.key)
+        path = self.archive.path(self.key)
+        folder, moved = path.parent, path.parent.with_name("original")
+        original = path.read_bytes()
+        path.write_bytes(original)  # force digest verification
+        def swap(name, *args):
+            if name.suffix == ".wav":
+                folder.rename(moved)
+                folder.mkdir(mode=0o700)
+                test_jobs.private(path, original[:-2]+b"ab")
+                self.assertEqual(real_read(name, *args), original)
+            return real_read(name, *args)
+        for operation in ("sweep", "stage"):
+            with self.subTest(operation=operation):
+                if operation == "stage":
+                    other = self.record(STAMP+3)
+                    perform(self.jobs, other, "queue")
+                    self.jobs.next_sweep = float("inf")
+                else:
+                    self.jobs.next_sweep = self.jobs.sweep = 0
+                try:
+                    with patch("radio.jobs.read", side_effect=swap):
+                        self.jobs.tick()
+                    self.assertTrue(moved.exists())
+                    self.clean()
+                    self.assertFalse(self.jobs.suppressed(DAY))
+                finally:
+                    if moved.exists():
+                        path.unlink()
+                        folder.rmdir()
+                        moved.rename(folder)
+                self.assertEqual(self.jobs.transcript(self.key), before)
+        self.jobs.tick()
+        self.assertEqual(self.staged()["source"], other)
+
+    def test_swap_immediately_before_revocation_defers_a_real_change(self):
+        self.complete()
+        path = self.archive.path(self.key)
+        original = path.read_bytes()
+        path.write_bytes(original[:-2] + b"ab")
+        moved = path.parent.with_name("offline")
+        revoke = self.jobs._revoke_source
+
+        def interrupted(row):
+            path.parent.rename(moved)
+            try:
+                revoke(row)
+            finally:
+                moved.rename(path.parent)
+
+        self.jobs.next_sweep = self.jobs.sweep = 0
+        with patch.object(self.jobs, "_revoke_source", side_effect=interrupted) as attempt:
+            self.jobs.tick()
+            attempt.assert_called_once()
+        self.assertFalse(self.jobs.suppressed(DAY))
+        self.assertEqual(self.jobs.db.execute("SELECT count(*) FROM edits").fetchone()[0], 1)
+        self.jobs.next_sweep = self.jobs.sweep = 0
+        self.jobs.tick()
+        self.assertTrue(self.jobs.suppressed(DAY))
+        self.assertTrue(self.jobs.transcript(self.key)["removed"])
+        self.assertFalse(self.report()["items"])
+        self.assertEqual(path.read_bytes(), original[:-2] + b"ab")
+
+    def test_legacy_removal_retains_its_version_on_restart_but_not_after_reprocessing(self):
+        perform(self.jobs, self.key, "remove")
+        with self.jobs.db as db:
+            db.execute("UPDATE jobs SET revision='' WHERE state='removed'")
+        seen = self.jobs.transcript(self.key)
+        self.restart()
+        self.assertEqual(self.jobs.transcript(self.key), seen)
+        self.jobs.action(self.key, "queue", revision=seen["revision"], state=seen["state"])
+        perform(self.jobs, self.key, "remove")
+        self.restart()
+        with self.assertRaises(Conflict):
+            self.jobs.action(self.key, "queue", revision=seen["revision"], state=seen["state"])
+        self.assertTrue(self.jobs.transcript(self.key)["removed"])
+
+    def test_stale_remove_after_restart_and_identical_recreation(self):
+        self.complete()
+        seen = self.jobs.transcript(self.key)
+        self.restart()
+        self.assertEqual(self.jobs.transcript(self.key), seen)
+        perform(self.jobs, self.key, "remove")
+        perform(self.jobs, self.key, "queue")
+        self.complete()
+        current = self.jobs.transcript(self.key)
+        self.assertEqual(seen["segments"], current["segments"])
+        self.restart()
+        with self.assertRaises(Conflict):
+            self.jobs.action(self.key, "remove", state=seen["state"], revision=seen["revision"])
+        self.assertEqual(self.jobs.transcript(self.key), current)
+        self.assertFalse(self.jobs.suppressed(DAY))
 
     def test_temporary_hash_read_or_permissions_fault_never_purges_text(self):
         self.complete()
@@ -221,8 +373,7 @@ class RecoveryTests(unittest.TestCase):
         # Even an unselected span can change the ranking of every selection.
         self.complete(selection=())
         with patch.object(self.jobs, "_changed", side_effect=OSError):
-            with self.assertRaises(OSError):
-                self.jobs.correct(self.key, 1, "Dispatch", self.jobs.transcript(self.key)["revision"])
+            self.jobs.correct(self.key, 1, "Dispatch", self.jobs.transcript(self.key)["revision"])
         self.restart()
         self.assertEqual(self.jobs.transcript(self.key)["segments"][1]["text"], "Dispatch")
         self.assertNotEqual(self.report()["summary"]["state"], "complete")
@@ -259,8 +410,8 @@ class RecoveryTests(unittest.TestCase):
             self.daily.remove(day)
             raise OSError
         self.jobs.on_remove = interrupted
-        with self.assertRaises(OSError):
-            self.jobs.action(self.key, "remove")
+        self.assertTrue(perform(self.jobs, self.key, "remove")["removed"])
+        self.assertTrue(self.jobs.report_pending(DAY))
         self.restart()
         self.jobs.tick()
         self.assertFalse(self.jobs.report_pending(DAY))
@@ -311,7 +462,7 @@ class RecoveryTests(unittest.TestCase):
     def test_restored_unstaged_call_needs_explicit_opt_in_without_suppressing_day(self):
         self.complete()
         queued = self.record(STAMP+2)
-        self.jobs.action(queued, "queue")
+        perform(self.jobs, queued, "queue")
         path = self.archive.path(queued)
         test_jobs.private(path, path.read_bytes())
         self.restart()
@@ -319,7 +470,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(self.jobs.suppressed(DAY))
         self.assertEqual(self.jobs.transcript(queued)["state"], "skipped")
         self.assertEqual(self.jobs.transcript(self.key)["segments"][0]["text"], "Request assistance")
-        self.assertEqual(self.jobs.action(queued, "queue")["state"], "pending")
+        self.assertEqual(perform(self.jobs, queued, "queue")["state"], "pending")
 
     def test_disabled_schedule_does_not_survive_interrupted_clear(self):
         self.complete()
@@ -341,7 +492,7 @@ def _abrupt_edit(root):
     daily.enable(jobs)
     jobs.configure(dict(mode="demand", summary=True))
     key = source.save(Clip(STAMP, Channel(), (), bytes(16000)))
-    jobs.action(key, "queue")
+    perform(jobs, key, "queue")
     # Set up a prior worker completion and an existing report. The changed
     # segment is deliberately absent from the old selection.
     with jobs.db:

@@ -1,4 +1,5 @@
 """Independent clocks. An 8 kHz sample can be identified in the final WAV."""
+from dataclasses import replace
 import math
 from pathlib import Path
 import struct
@@ -230,6 +231,64 @@ class PollTests(TestCase):
         # The live path cannot recall samples already played before the poll.
         self.assertTrue(any(live[260*16:500*16]))
         self.assertFalse(any(live[500*16:]))
+
+    def test_faint_sound_after_the_end_delay_waits_for_the_next_report(self):
+        # Marker B is quieter than either recording threshold, and starts
+        # between the end delay of A and the report that places it.
+        faint = {0xf4: 88, 0xf8: 56}
+        excluded = A.xml().replace(b"<Property ", b'<Property Encrypted="yes" ')
+        for marker, level in faint.items():
+            for following in (B.xml(), B.xml(True), excluded, None):
+                for pre in (0, .24):
+                    with self.subTest(level=level, following=following, pre=pre):
+                        reports = {ms: A.xml(quiet=ms >= 500) for ms in range(0, 1000, 250)}
+                        if following:
+                            reports[1000] = following
+                        self.assertEqual(samples(decode_ulaw(bytes([marker]))), [level])
+                        _, _, clips = render(reports, [("A", 0, 260), ("B", 760, 1000)],
+                                             (DEFAULT_MARKERS[0], marker), pre=pre)
+                        known = [samples(pcm) for row, pcm in clips if row["talkgroup"]]
+                        self.assertEqual(sum(part.count(DEFAULT_AMPLITUDES[0]) for part in known), 2080)
+                        for row, pcm in clips:
+                            if level in samples(pcm):
+                                self.assertNotEqual(following, excluded)
+                                self.check_uncertain(row)
+
+    def replies(self, unit, burst, marker=0xf4, pre=.24, **changes):
+        """A at full volume, a confirmed mute, then a quieter sound on the same group."""
+        reports = {ms: A.xml(quiet=ms >= 500) for ms in range(0, 1000, 250)}
+        second = replace(A, unit=unit)
+        reports.update({1000: second.xml(), 1250: second.xml(), 1500: second.xml(True)})
+        if changes.get("muted"):
+            reports[1000] = A.xml(True)
+        _, _, clips = render(reports, [("A", 0, 260), ("B", *burst), ("A", 1300, 1400)],
+                             (DEFAULT_MARKERS[0], marker), pre=pre)
+        level = abs(samples(decode_ulaw(bytes([marker])))[0])
+        return [(row["unit"], "unit_uncertain" in row["flags"], samples(pcm).count(level))
+                for row, pcm in clips]
+
+    def test_faint_reply_belongs_to_the_announced_unit_and_is_never_lost(self):
+        for marker in (0xf4, 0xf8):
+            for pre in (0, .24):
+                with self.subTest(marker=marker, pre=pre):
+                    rows = self.replies("202", (760, 1000), marker, pre)
+                    self.assertEqual(rows, [("101", False, 0), ("202", False, 1920)])
+        # The same unit keeps its label. The usual end delay still applies.
+        rows = self.replies("101", (760, 1000))
+        self.assertTrue(all((unit, uncertain) == ("101", False) for unit, uncertain, _ in rows))
+        self.assertGreater(rows[0][2], 0)
+        # An unnamed speaker leaves the unit open instead of borrowing one.
+        for unit, uncertain, count in self.replies("", (760, 1000)):
+            self.assertTrue(not count or uncertain or not unit)
+
+    def test_faint_sound_between_muted_reports_hides_the_unit(self):
+        rows = self.replies("202", (760, 900), muted=True)
+        self.assertEqual([(unit, count) for unit, uncertain, count in rows if uncertain and count],
+                         [("", 1120)])  # hidden on read
+        self.assertIn(("202", False, 0), rows)
+        # Background noise under every recording threshold changes nothing.
+        rows = self.replies("202", (760, 900), 0xf8, muted=True)
+        self.assertFalse(any(uncertain for _, uncertain, _ in rows))
 
     def test_offsets_drop_reorder_and_conventional_switches(self):
         for before, after in ((CREEK, A), (A, CREEK), (A, B)):

@@ -160,7 +160,10 @@ async function refresh() {
     renderStatus(s);
     if (Date.now() - warnedAt > 10000) warn("");
     if (page === "admin" && s.storage) admin(s);
-    if (s.dropped) warn(s.dropped + " clip(s) could not be saved this session. Check Administration.");
+    const problems = [];
+    if (s.exposed) problems.push("Archive folder permissions are too open. Recording continues, but Relay will not restart until the folder is private (0700).");
+    if (s.dropped) problems.push(s.dropped + " clip(s) could not be saved this session. Check Administration.");
+    if (problems.length) warn(problems.join(" "));
     if (s.saved !== lastSaved || Date.now() - lastList > 30000) {
       if (page === "monitor") {
         lastSaved = s.saved;

@@ -78,7 +78,7 @@ class Recorder:
 
     def start(self):
         # Historical demo calls use a virtual clock. Never open a hardware adapter here.
-        if self.config.mode == "demo" and self.archive.stats(self.config.days)["count"] == 0:
+        if self.config.mode == "demo" and self.archive.tail() == 0:
             self._seed()
         self.writer.start()
         self.radio.start()

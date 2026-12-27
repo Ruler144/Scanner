@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from radio.archive import Archive
 from radio.auth import setup
 from radio.config import Config
 from radio.daily import Daily, boundaries
@@ -21,6 +22,7 @@ from radio.jobs import Jobs
 from radio.model import Channel, Clip
 from radio.recorder import Recorder
 from radio.web import create_app
+from tests.actions import expected
 from tests.test_jobs import exchange, private
 from tests.test_security import COOKIE, ORIGIN, PROXY, WRITES
 
@@ -70,8 +72,19 @@ class FeatureAccess(unittest.TestCase):
         self.headers = {**WRITES, "X-CSRF-Token": response.json()["csrf"]}
         return response.headers["set-cookie"].split(";", 1)[0]
 
+    def seen(self, path, day=DAY):
+        """The revision a freshly loaded form or report would submit."""
+        if path.startswith("ai/"):
+            view = self.api("ai")
+        else:
+            view = self.api("daily", {"day": day})["summary"]
+        return view.get("revision") or "0" * 64
+
     def api(self, path, body=None, code=200, headers=None):
         route = "/api/" + path
+        if (path in ("ai/settings", "ai/schedule", "daily/generate", "daily/remove")
+                and code not in (401, 403) and "revision" not in body):
+            body = body | {"revision": self.seen(path, body.get("day"))}
         options = dict(headers=self.headers if headers is None else headers)
         result = (self.client.get(route, **options) if body is None
                   else self.client.post(route, json=body, **options))
@@ -92,6 +105,12 @@ class FeatureAccess(unittest.TestCase):
             return result.content
         return result.json()
 
+    def act(self, action, *, seen=None, path=None, code=200):
+        path = path or self.path
+        if seen is None:
+            seen = self.api(path)
+        return self.api(path, dict(action=action, **expected(seen)), code)
+
     def routes(self):
         return [
             ("ai", None), (self.path, None), (self.download, None),
@@ -101,7 +120,7 @@ class FeatureAccess(unittest.TestCase):
             ("ai/schedule", {"enabled": True, "clock": "00:15"}),
             ("ai/backfill", RANGE | {"confirm": True}),
             ("browse", {"filters": {"phrase": PHRASE}}),
-            (self.path, {"action": "remove"}),
+            (self.path, {"action": "remove", "state": "usable", "revision": "a"*64}),
             (self.path + "/edit", {"segment": 0, "text": PHRASE, "revision": "a"*64}),
         ]
 
@@ -164,7 +183,7 @@ class FeatureAccess(unittest.TestCase):
         self.api("daily/generate", {"day": DAY}, 409)  # no verified model
         for flag in ("encrypted", "excluded", "unauthorized"):
             key = self.state.archive.save(Clip(START, Channel(), (flag,), bytes(320)))
-            self.api("transcript/" + key, {"action": "queue"}, 422)
+            self.act("queue", path="transcript/" + key, code=422)
         self.assertEqual(self.api("ai/backfill", RANGE)["count"], 1)
         self.assertEqual(self.api("ai")["backlog"], 0)
         self.assertFalse(list(self.inbox.glob("*.wav")))
@@ -184,13 +203,46 @@ class FeatureAccess(unittest.TestCase):
         private(self.results / job.name, json.dumps(result).encode())
         self.state.jobs.tick()
 
+    def test_shutdown_saves_the_last_call_before_waiting_for_optional_work(self):
+        self.start()
+        recorder, daily, jobs = self.state.recorder, self.state.daily, self.state.jobs
+        archive = self.root / "demo" / "archive"
+        recorder.connection(True)
+        recorder.status(NORTH.xml())
+        recorder.audio(b"\x11\x04" * 800)
+        save, order = recorder.archive.save, []
+
+        def slow_save(clip):
+            # Optional work has already been told to stop, without a wait.
+            order.append((daily.stop.is_set(), jobs.stop.is_set()))
+            time.sleep(.1)
+            return save(clip)
+
+        def stalled(close, name):
+            def wait():
+                order.append((name, recorder.writer.is_alive(), len(list(archive.glob("*.wav")))))
+                close()
+                raise OSError("optional cleanup failed")
+            return wait
+
+        with (patch.object(recorder.archive, "save", side_effect=slow_save),
+              patch.object(daily, "close", stalled(daily.close, "daily")),
+              patch.object(jobs, "close", stalled(jobs.close, "jobs"))):
+            self.client.__exit__(None, None, None)
+        # The fixture call and the last call are both on disk before either wait.
+        self.assertEqual(order, [(True, True), ("daily", False, 2), ("jobs", False, 2)])
+        restarted = Archive(self.root / "demo", "demo", 64 << 20, 0)
+        self.addCleanup(restarted.close)
+        self.assertEqual(restarted.stats(0)["count"], 2)
+
     def test_failed_disable_cannot_rearm_schedule_on_next_enable(self):
         self.start()
         self.login()
         self.api("ai/settings", {"mode": "demand", "summary": True})
         self.api("ai/schedule", {"enabled": True, "clock": "03:00"})
         with patch.object(self.state.daily, "clear", side_effect=OSError(PHRASE)):
-            self.api("ai/settings", {"summary": False}, code=503)
+            # The change is saved, so it must not be reported as refused.
+            self.assertFalse(self.api("ai/settings", {"summary": False})["settings"]["summary"])
             self.api("ai/settings", {"summary": True}, code=503)
             self.assertFalse(self.api("ai")["settings"]["summary"])
         status = self.api("ai/settings", {"summary": True})
@@ -201,7 +253,7 @@ class FeatureAccess(unittest.TestCase):
         self.login()
         self.ready()
         self.api("ai/settings", {"mode": "demand", "summary": True})
-        self.api(self.path, {"action": "queue"})
+        self.act("queue")
         self.worker_result([SPAN])
         revision = self.api(self.path)["revision"]
         with patch.object(self.state.jobs, "_signature", side_effect=OSError(PHRASE)):
@@ -228,8 +280,8 @@ class FeatureAccess(unittest.TestCase):
         self.assertGreater(preview["estimate"], len(original))
         self.assertEqual(preview["queued"], 0)
         self.assertEqual(self.api("ai/backfill", RANGE | {"confirm": True, "approval": preview["approval"]})["queued"], 1)
-        self.assertEqual(self.api(self.path, {"action": "cancel"})["state"], "skipped")
-        self.assertEqual(self.api(self.path, {"action": "queue"})["state"], "pending")
+        self.assertEqual(self.act("cancel")["state"], "skipped")
+        self.assertEqual(self.act("queue")["state"], "pending")
         self.worker_result([SPAN])
         self.assertEqual(self.api(self.path)["segments"], [SPAN])
         self.api("bookmark/" + self.clip, {"value": True})
@@ -264,7 +316,7 @@ class FeatureAccess(unittest.TestCase):
         self.api("daily/remove", {"day": DAY})
         self.assertFalse(self.api("daily", {"day": DAY})["items"])
         self.assertEqual(self.api(self.path)["state"], "usable")
-        self.assertTrue(self.api(self.path, {"action": "remove"})["removed"])
+        self.assertTrue(self.act("remove")["removed"])
         self.assertEqual(self.api("browse", {"filters": filters})["items"], [])
         preview = self.api("ai/backfill", RANGE)
         self.assertEqual(self.api("ai/backfill", RANGE | {"confirm": True, "approval": preview["approval"]})["queued"], 0)

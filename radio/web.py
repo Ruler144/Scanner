@@ -2,6 +2,7 @@
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime
+import sqlite3
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -108,11 +109,15 @@ def create_app(config: Config) -> FastAPI:
 
     @app.get("/api/status")
     def status():
-        return app.state.recorder.snapshot()
+        return dict(app.state.recorder.snapshot(), exposed=app.state.archive.exposed())
 
     @app.get("/api/admin")
     def admin():
-        return dict(**status(), storage=app.state.archive.stats(config.days), days=config.days,
+        try:
+            storage = app.state.archive.stats(config.days)
+        except (OSError, sqlite3.Error):
+            raise HTTPException(503, "Archive temporarily unavailable") from None
+        return dict(**status(), storage=storage, days=config.days,
                     pre=config.pre, delay=config.delay)
 
     @app.get("/api/live")
@@ -144,12 +149,14 @@ def create_app(config: Config) -> FastAPI:
             app.state.archive.bookmark(key, body.value)
         except KeyError:
             raise HTTPException(404) from None
+        except (OSError, sqlite3.Error):
+            raise HTTPException(503, "Archive temporarily unavailable") from None
         return {"bookmarked": body.value}
 
     @app.get("/api/audio/{key}")
     def clip(key: str, download: bool = False):
         try:
-            path = app.state.archive.path(key)
+            path = app.state.archive.path(key, pinned=True)
         except KeyError:
             raise HTTPException(404) from None
         return FileResponse(path, media_type="audio/wav", filename=path.name if download else None)

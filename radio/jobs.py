@@ -23,6 +23,7 @@ TIMEOUT = 240
 # A transfer can hold one WAV, its manifest and a result at the same time.
 TRANSFER_MARGIN = 2 << 20
 DB_MARGIN = 3 << 20
+REFRESH_DELAYED = "Daily report refresh delayed. Check storage and permissions."
 PREVIEW_SECONDS = 180
 PREVIEW_SIZE = 512
 PREVIEW_LIMIT = 16
@@ -52,6 +53,12 @@ CREATE TABLE IF NOT EXISTS edits(
 );
 
 """
+# A fresh random token for each owner decision. Returning to an earlier choice
+# never makes a form from that earlier time current again. Older builds ignore
+# this table, so it needs no schema version.
+DECISIONS = "CREATE TABLE IF NOT EXISTS decisions(name TEXT PRIMARY KEY, token TEXT NOT NULL)"
+HALTED = ("Your stop could not be saved. Processing is halted only until Relay restarts. "
+          "Check storage and stop it again.")
 
 
 def _digest(*items) -> str:
@@ -185,6 +192,7 @@ class Jobs:
         self.report_current = None
         self.previews = {}
         self.settings_epoch = 0
+        self.halted = ""
         self.path = root / "jobs.sqlite3"
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
@@ -217,6 +225,7 @@ class Jobs:
                     db.execute("INSERT INTO settings VALUES (1,?,?,?)",
                                (self.mode, json.dumps(DEFAULT), self.archive.tail()))
                 self._upgrade(db)
+            db.execute(DECISIONS)
             row = db.execute("SELECT * FROM settings").fetchone()
             if not row or row["mode"] != self.mode:
                 raise ValueError("Wrong AI database mode")
@@ -339,7 +348,9 @@ class Jobs:
               count(*) FILTER (WHERE state='failed') FROM jobs""").fetchone()
             backlog = self._count()
             error = self.error
-            if self.limited:
+            if self.halted:
+                error = HALTED
+            elif self.limited:
                 error = "AI paused to protect recording capacity"
             elif backlog >= MAX_QUEUE:
                 error = "AI queue full. Wait for jobs to finish."
@@ -353,53 +364,95 @@ class Jobs:
                 error = "Summary model unavailable. Prepare and verify its weights."
             return dict(settings=self.settings, models=self.models, backlog=backlog,
                         running=row[4], failed=row[5], limited=self.limited, error=error,
-                        budget=self.budget, used=self.used, working=self.working, reports=self.reports,
+                        halted=bool(self.halted), budget=self.budget, used=self.used, working=self.working, reports=self.reports,
                         model_bytes=sum(self.models.values()), rss=row[0], elapsed=row[1],
                         seconds_per_minute=60 * row[2] / row[3] if row[3] else 0)
 
+    def _decided(self, name):
+        """Record a new owner decision, inside the caller's transaction."""
+        self.db.execute("""INSERT INTO decisions VALUES (?,?)
+                ON CONFLICT(name) DO UPDATE SET token=excluded.token""",
+                        (name, secrets.token_hex(16)))
+
+    def decide(self, name):
+        with self.lock, self.db:
+            self._decided(name)
+
+    def decision(self, name):
+        with self.lock:
+            row = self.db.execute("SELECT token FROM decisions WHERE name=?", (name,)).fetchone()
+            return row["token"] if row else ""
+
+    def halt(self):
+        """Stop dispatch and imports in memory when a stop cannot be stored."""
+        self.halted = secrets.token_hex(16)
+        try:
+            self.fs.cleanup()
+        except OSError:
+            pass  # retried on every pass while halted
+
     def configure(self, changes):
         with self.lock:
-            if not isinstance(changes, dict) or "review_required" in changes:
-                raise ValueError("Invalid settings")
-            if self.settings["review_required"] and changes.get("mode") in ("demand", "selected", "all"):
-                changes = changes | {"review_required": False}
-            values = _settings(changes, self.settings)
-            scope = any(values[k] != self.settings[k] for k in ("mode", "selections"))
-            rotate = scope or values["summary"] != self.settings["summary"]
-            authorization = secrets.token_hex(16) if rotate else self.scope
-            revoked = []
-            with self.db as db:
-                if scope:
-                    cursor = self.archive.tail()
-                    db.execute("UPDATE settings SET since=?", (cursor,))
-                    # No work selected under an old authorization crosses the new boundary.
-                    db.execute("""UPDATE jobs SET state='skipped',reason='revoked',token=''
-                                  WHERE kind='speech' AND state IN ('pending','running')""")
-                if rotate:
-                    # Pending deliveries from an older scope cannot delete a
-                    # future request. Intentional suppression has its own ledger.
-                    db.execute("DELETE FROM report_changes")
-                    db.execute("UPDATE settings SET scope=?", (authorization,))
-                    revoked = [row["day"] for row in db.execute(
-                        "SELECT DISTINCT day FROM jobs WHERE kind='summary'")]
-                    db.execute("DELETE FROM jobs WHERE kind='summary'")
-                    for day in revoked:
-                        self._mark_changed(day, removed=True)
-                if values["paused"]:
-                    self._suspend()
-                db.execute("UPDATE settings SET config=?", (json.dumps(values),))
-            if values != self.settings:
-                self.settings_epoch += 1
-                self.previews.clear()
-            self.scope = authorization
-            self.settings = values
+            try:
+                return self._configure(changes)
+            except (OSError, sqlite3.Error):
+                if any(key in changes and changes[key] == value and self.settings[key] != value
+                       for key, value in (("mode", "off"), ("paused", True), ("summary", False))):
+                    self.halt()
+                raise
+
+    def _configure(self, changes):
+        if not isinstance(changes, dict) or "review_required" in changes:
+            raise ValueError("Invalid settings")
+        if self.settings["review_required"] and changes.get("mode") in ("demand", "selected", "all"):
+            changes = changes | {"review_required": False}
+        values = _settings(changes, self.settings)
+        scope = any(values[k] != self.settings[k] for k in ("mode", "selections"))
+        rotate = scope or values["summary"] != self.settings["summary"]
+        authorization = secrets.token_hex(16) if rotate else self.scope
+        revoked = []
+        with self.db as db:
             if scope:
-                self.cursor = cursor
-                self.rescan_at = None
+                # Turning off must not depend on the archive. Turning on
+                # again always starts from a new boundary.
+                cursor = self.cursor if values["mode"] == "off" else self.archive.tail()
+                db.execute("UPDATE settings SET since=?", (cursor,))
+                # No work selected under an old authorization crosses the new boundary.
+                db.execute("""UPDATE jobs SET state='skipped',reason='revoked',token=''
+                              WHERE kind='speech' AND state IN ('pending','running')""")
+            if rotate:
+                # Pending deliveries from an older scope cannot delete a
+                # future request. Intentional suppression has its own ledger.
+                db.execute("DELETE FROM report_changes")
+                db.execute("UPDATE settings SET scope=?", (authorization,))
+                revoked = [row["day"] for row in db.execute(
+                    "SELECT DISTINCT day FROM jobs WHERE kind='summary'")]
+                db.execute("DELETE FROM jobs WHERE kind='summary'")
+                for day in revoked:
+                    self._mark_changed(day, removed=True)
+            if values["paused"]:
+                self._suspend()
+            db.execute("UPDATE settings SET config=?", (json.dumps(values),))
+            if values != self.settings:
+                self._decided("settings")
+        if values != self.settings:
+            self.settings_epoch += 1
+            self.previews.clear()
+        self.scope = authorization
+        self.settings = values
+        if changes.keys() & {"mode", "paused"}:
+            self.halted = ""
+        if scope:
+            self.cursor = cursor
+            self.rescan_at = None
+        for day in revoked:
+            self._announce(day)
+        try:
             self._resources()
-            for day in revoked:
-                self._deliver(day)
-            return self.status()
+        except OSError:
+            # Already saved. The next pass repeats this cleanup.
+            self.error = "AI storage or exchange fault. Check permissions and capacity."
+        return self.status()
 
     def _suspend(self):
         self.db.execute("""UPDATE jobs SET state='pending', attempts=attempts-1,
@@ -417,7 +470,10 @@ class Jobs:
             "SELECT * FROM jobs WHERE source=? AND kind='speech'", (key,)).fetchone()
 
     def _signature(self, clip, *, legacy=False):
-        info = self.archive.path(clip["id"]).lstat()
+        # Recording tolerates a loosened folder. Admitting its audio for
+        # processing does not, and must fail before any job is changed.
+        self.archive.ensure_private()
+        info = self.archive.wav_stat(clip["id"])
         check_file(info, MAX_WAV)
         # Btrfs, LVM and similar volumes can get a new device number on every
         # mount. That says nothing about the file, so it must not revoke work.
@@ -431,8 +487,10 @@ class Jobs:
         if clip["source"] != self.mode or not _permitted(clip, self.settings):
             raise ValueError("Outside transcription selection")
         old = self._speech(key)
-        if old and not (manual and (old["state"] in ("skipped", "removed")
-                                    or (retry and old["state"] == "failed"))):
+        if retry:
+            if not manual or not old or old["state"] != "failed":
+                return False
+        elif old and (not manual or old["state"] not in ("skipped", "removed")):
             return False
         signature = self._signature(clip)
         if expected is not None and signature != expected:
@@ -617,6 +675,17 @@ class Jobs:
         self._resources()
         self._deliver(day)
 
+    def _announce(self, day):
+        """An owner's change is already durable. A delayed refresh is not a refusal.
+
+        The change marker stays in the database until the report accepts it,
+        including after a restart. Until then no report is shown as current.
+        """
+        try:
+            self._changed(day)
+        except (OSError, sqlite3.Error, ValueError):
+            self.error = REFRESH_DELAYED
+
     def _replay_changes(self):
         rows = self.db.execute("SELECT day FROM report_changes ORDER BY rowid LIMIT 16").fetchall()
         for row in rows:
@@ -624,7 +693,7 @@ class Jobs:
                 self._deliver(row["day"])
             except (OSError, sqlite3.Error, ValueError):
                 # Leave the marker in place and keep the recorder and queue usable.
-                self.error = "Daily report refresh delayed. Check storage and permissions."
+                self.error = REFRESH_DELAYED
                 break
 
     def _purge_summaries(self, day):
@@ -641,9 +710,11 @@ class Jobs:
             self._deliver(day)
             with self.db:
                 self.db.execute("DELETE FROM suppressed_days WHERE day=?", (day,))
+                self._decided("day:" + day)
 
     def _suppress(self, day):
         self.db.execute("INSERT OR IGNORE INTO suppressed_days VALUES (?)", (day,))
+        self._decided("day:" + day)
         self._purge_summaries(day)
         self._mark_changed(day, removed=True)
 
@@ -651,37 +722,52 @@ class Jobs:
         with self.lock:
             with self.db:
                 self._suppress(day)
-            self._changed(day)
+            self._announce(day)
 
     def _remove(self, key, day):
         self.db.execute("DELETE FROM edits WHERE source=?", (key,))
         self.db.execute("DELETE FROM jobs WHERE kind='speech' AND source=?", (key,))
         # Keep only a suppression marker. Automatic scans and range backfills skip it.
         self.db.execute("""INSERT INTO jobs(kind,source,day,revision,model,state,payload,reason)
-                        VALUES ('speech',?,?,'','','removed','','removed')""", (key, day))
+                        VALUES ('speech',?,?,?,'','removed','','removed')""",
+                        (key, day, secrets.token_hex(32)))
         self._suppress(day)
 
-    def action(self, key: str, action: str):
+    def action(self, key: str, action: str, *, revision: str, state: str):
+        """Compare the displayed state and incarnation before any mutation."""
         with self.lock:
             row = self._speech(key)
             clip = self.archive.get(key)
+            # Use only durable job state for this check. An owner who saw the
+            # transcript can still remove it during a temporary WAV outage.
+            current = self._stored_view(key, row, compact=True)
+            if revision != current["revision"] or state != current["state"]:
+                raise Conflict
             day = _day(clip)
             with self.db as db:
                 if action in ("queue", "retry"):
+                    if not _permitted(clip, self.settings):
+                        raise ValueError("Outside transcription selection")
+                    if state != ("failed" if action == "retry" else "skipped"):
+                        raise Conflict
                     self._resources()
-                    self._enqueue(clip, manual=True, retry=action=="retry")
+                    if not self._enqueue(clip, manual=True, retry=action == "retry"):
+                        raise Conflict
                 elif action == "remove":
+                    if row and row["state"] == "removed":
+                        raise Conflict
                     self._remove(key, day)
                 elif action == "cancel":
-                    if row and (row["state"] in ("pending", "running", "failed")
-                                or row["reason"] == "revoked"):
-                        db.execute("UPDATE jobs SET state='skipped',reason='cancelled',token='' WHERE id=?",
-                                   (row["id"],))
+                    if not row or (state not in ("pending", "failed") and row["reason"] != "revoked"):
+                        raise Conflict
+                    db.execute("UPDATE jobs SET state='skipped',reason='cancelled',token='' WHERE id=?",
+                               (row["id"],))
                 else:
                     raise ValueError("Unknown transcription action")
                 self._mark_changed(day)
-            self._changed(day)
-            return self.transcript(key)
+            self._announce(day)
+            # Requested, cancelled and removed jobs hold no text to verify.
+            return self._stored_view(key, self._speech(key), compact=False)
 
     def _source_fault(self):
         self.source_fault_until = time.monotonic() + 65
@@ -693,7 +779,17 @@ class Jobs:
             return False
 
     def _valid_source(self, row, *, selected=False):
-        """Return a verified clip, None on proven revocation, or raise if uncertain."""
+        """Never make a positive or negative decision from a substituted tree."""
+        try:
+            self.archive.ensure_private()
+            clip = self._verify_source(row, selected)
+            self.archive.ensure_private()
+            return clip
+        except (OSError, sqlite3.Error):
+            self._source_fault()
+            raise SourceUnavailable from None
+
+    def _verify_source(self, row, selected):
         key = row["source"]
         try:
             clip = self.archive.get(key)
@@ -717,7 +813,7 @@ class Jobs:
             # content before using any derived text. Never trust metadata alone
             # for a transferred job whose signature has changed.
             if row["audio_hash"]:
-                wav = read(self.archive.path(key), MAX_WAV)
+                wav = read(self.archive.path(key, pinned=True), MAX_WAV)
                 if hashlib.sha256(wav).hexdigest() == row["audio_hash"]:
                     return clip
             return None
@@ -731,12 +827,23 @@ class Jobs:
 
     def _view(self, key, *, compact=False, selected=False):
         row = self._speech(key)
-        missing = dict(state="skipped", segments=[], original=[], edits=[], revision="", model="",
-                       reason=row["reason"] if row else "",
-                       removed=bool(row and row["state"] == "removed"))
-        if (not row or row["state"] in ("skipped", "removed")
-                or not self._valid_source(row, selected=selected)):
-            return missing
+        if (row and row["state"] not in ("skipped", "removed")
+                and not self._valid_source(row, selected=selected)):
+            # A hidden job must never look actionable as a new request.
+            return self._skipped(key, row)
+        return self._stored_view(key, row, compact=compact)
+
+    def _skipped(self, key, row):
+        reason = row["reason"] if row else ""
+        version = _digest(self.mode, key, "skipped", reason, row["state"] if row else "absent",
+                          row["revision"] if row else "")
+        return dict(state="skipped", segments=[], original=[], edits=[], revision=version, model="",
+                    reason=reason, removed=bool(row and row["state"] == "removed"))
+
+    def _stored_view(self, key, row, *, compact):
+        """Internal only. Public reads must first verify the archive via _view."""
+        if not row or row["state"] in ("skipped", "removed"):
+            return self._skipped(key, row)
         edits = [dict(edit) for edit in self.db.execute("""SELECT version,segment,text,edited
                     FROM edits WHERE source=? ORDER BY version""", (key,))]
         segments = json.loads(row["output"])
@@ -792,7 +899,7 @@ class Jobs:
                        if any(k == key for k, _ in json.loads(row["payload"])["refs"])]
                 db.executemany("DELETE FROM jobs WHERE id=?", ids)
                 self._mark_changed(day)
-            self._changed(day)
+            self._announce(day)
             return self._view(key)
 
     def begin_report(self, day):
@@ -876,6 +983,10 @@ class Jobs:
             self._changed(row["day"])
 
     def _revoke_source(self, row):
+        try:
+            self.archive.ensure_private()
+        except OSError:
+            raise SourceUnavailable from None
         with self.db:
             if not row["audio_hash"] and row["state"] in ("pending", "running", "failed", "skipped"):
                 # No bytes have been transferred. A restored unstaged job has
@@ -960,7 +1071,7 @@ class Jobs:
             wav = None
             if active["kind"] == "speech":
                 try:
-                    wav = read(self.archive.path(active["source"]), MAX_WAV)
+                    wav = read(self.archive.path(active["source"], pinned=True), MAX_WAV)
                 except (KeyError, OSError, ValueError):
                     raise SourceUnavailable from None
                 if len(wav) != round(data * 16000) + 44 or not self._valid_source(active, selected=True):
@@ -1050,6 +1161,10 @@ class Jobs:
 
     def _advance(self):
         active = self._active()
+        if self.halted:
+            # Storage may still refuse writes. Withdraw the files regardless.
+            self.fs.cleanup()
+            return
         if self.limited or self.settings["paused"]:
             if active:
                 with self.db:

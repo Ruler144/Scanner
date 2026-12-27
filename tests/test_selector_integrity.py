@@ -10,6 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from radio import contract
+from tests.actions import perform
 from radio.archive import Archive
 from radio.daily import Daily, boundaries
 from radio.health import Health, private_db
@@ -99,7 +100,7 @@ class SelectorIntegrity(TestCase):
         jobs.configure(dict(mode="demand", summary=True))
         stamp = boundaries(DAY)[0] + 60
         key = archive.save(Clip(stamp, Channel(), (), b"\x10\x00" * 8000))
-        jobs.action(key, "queue")
+        perform(jobs, key, "queue")
         jobs.tick()
         span = dict(start=0.0, end=1.0, text="Request assistance.")
         with patch("worker.run.infer", return_value=("ok", [span])):

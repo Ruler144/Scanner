@@ -1,5 +1,6 @@
 "use strict";
 let processingRequest = 0, transcriptRequest = 0, pollTranscript;
+let settingsRevision = "";
 const bytes = n => (n / 1048576).toLocaleString("en-US", {maximumFractionDigits:2}) + " MiB";
 function clearPrivateViews() {
   processingRequest++;
@@ -13,7 +14,14 @@ function clearPrivateViews() {
   $("download").removeAttribute("href");
 }
 function aiMessage(a) {
-  if (a.fault) return "Local processing unavailable. Check private storage and worker setup.";
+  if (a.enabled && !a.schedule) {
+    const running = a.settings.mode !== "off" && !a.settings.paused && !a.halted;
+    return (a.halted ? a.error + " " : "") + "Daily reports and schedule unavailable. Check private storage. " + (running ?
+      "Transcription is still on. You can still pause it or turn it off." : "Transcription is stopped.");
+  }
+  if (a.fault && !a.enabled) return "Local processing unavailable. Check private storage and worker setup.";
+  if (a.halted) return a.error;
+  if (a.fault) return "Daily reports unavailable. Check private storage. " + (a.error || "Transcription settings still apply.");
   if (!a.enabled) return "Local processing is disabled. Recording and activity counts work offline.";
   if (a.settings.review_required) return "Review your previous selection in Administration before processing.";
   if (a.error) return a.error;
@@ -110,6 +118,7 @@ async function processingView() {
     $("aiOptions").hidden = !a.enabled;
     if (!a.enabled) return;
     const s = a.settings;
+    settingsRevision = a.revision;
     $("speechMode").value = s.mode;
     $("speechModel").value = s.model;
     $("selections").replaceChildren();
@@ -119,8 +128,10 @@ async function processingView() {
     $("idleFrom").value = s.idle_start < 0 ? "" : s.idle_start;
     $("idleUntil").value = s.idle_end < 0 ? "" : s.idle_end;
     $("summarize").checked = s.summary;
-    $("scheduled").checked = a.schedule.enabled;
-    $("runAt").value = a.schedule.clock;
+    // Unknown, not off. Stopping still works without the Daily database.
+    $("scheduled").disabled = $("runAt").disabled = !a.schedule;
+    $("scheduled").checked = !!a.schedule?.enabled;
+    if (a.schedule) $("runAt").value = a.schedule.clock;
     $("pauseJobs").textContent = s.paused ? "Resume processing" : "Pause processing";
     $("pauseJobs").disabled = !!s.review_required;
     $("pauseJobs").onclick = () => saveProcessing({paused:!s.paused});
@@ -131,7 +142,7 @@ async function processingView() {
       ["Working copies",bytes(a.working)], ["Daily reports",bytes(a.reports)],
       ["Peak worker memory",bytes(a.rss)], ["Processing time",a.elapsed.toFixed(1)+" s"],
       ["Speech per recorded minute",a.seconds_per_minute.toFixed(1)+" s"],
-      ["Last scheduled day",a.schedule.last]
+      ["Last scheduled day",a.schedule ? a.schedule.last : "Unavailable"]
     ].map(pair => line(...pair)));
     for (const id of ["first","last"]) {
       $(id).max = a.today;
@@ -143,15 +154,20 @@ async function processingView() {
   }
 }
 async function saveProcessing(settings, schedule) {
-  const session = csrf;
+  // One save at a time. The next one needs the revision this one returns.
+  const session = csrf, pause = $("pauseJobs"), blocked = pause.disabled;
+  $("saveAI").disabled = pause.disabled = true;
   try {
-    await request("ai/settings", settings);
+    const saved = await request("ai/settings", {...settings, revision:settingsRevision});
     if (!csrf || csrf !== session) return;
-    if (schedule) await request("ai/schedule", schedule);
+    if (schedule && saved.schedule) await request("ai/schedule", {...schedule, revision:saved.revision});
     await processingView();
-  } catch {
-    label("aiNote","Could not save all settings. Check channel choices, hours and processing mode. Refresh to verify.","fail");
-  }
+  } catch (error) {
+    pause.disabled = blocked;
+    label("aiNote",error.message === "409" ?
+      "Settings changed since this page loaded. Not everything was saved. Refresh, review the current settings and try again." :
+      "Could not save all settings. Check channel choices, hours and processing mode. Refresh to verify.","fail");
+  } finally { $("saveAI").disabled = false; }
 }
 $("checkAI").onclick = processingView;
 $("aiConfig").onsubmit = event => {
@@ -174,12 +190,13 @@ $("aiConfig").onsubmit = event => {
       label("selectionHint","Add at least one complete, unique channel. Check spacing and use a frequency up to 2000000000 Hz.","warn");
       return;
     }
-    if (new TextEncoder().encode(JSON.stringify(settings)).length > 4096) {
+    if (new TextEncoder().encode(JSON.stringify({...settings, revision:settingsRevision})).length > 4096) {
       label("selectionHint","This list exceeds the 4 KiB request limit. Remove some entries before saving.","warn");
       return;
     }
   }
-  saveProcessing(settings,{enabled:$("scheduled").checked,clock:$("runAt").value});
+  saveProcessing(settings,$("scheduled").disabled ? undefined :
+    {enabled:$("scheduled").checked,clock:$("runAt").value});
 };
 async function previewBackfill(first, last) {
   const session = csrf;
@@ -320,10 +337,21 @@ async function transcriptView(c) {
     function add(name,action) {
       actions.append(control(name,async () => {
         if (action === "remove" && !window.confirm("Remove this transcript, edits and affected daily summary? The WAV stays saved.")) return;
+        if (!active()) return;
+        clearTimeout(pollTranscript);
+        actions.querySelectorAll("button").forEach(btn => btn.disabled = true);
         try {
-          await request(path,{action});
+          await request(path,{action,revision:tr.revision,state:tr.state});
           if (active()) transcriptView(c);
-        } catch { if (active()) box.append(node("p","Check processing mode, channel selection and queue capacity.","fail")); }
+        } catch (error) {
+          if (!active()) return;
+          const message = error.message === "409" ?
+            "Transcript changed. Action refused. Copy any draft before refreshing, then review the latest state." :
+            "Could not confirm the action. Copy any draft and refresh before trying again.";
+          const notice = node("p",message,"fail");
+          notice.setAttribute("role","alert");
+          actions.replaceChildren(notice,control("Refresh transcript",() => transcriptView(c)));
+        }
       }));
     }
     if (tr.state === "pending") {
