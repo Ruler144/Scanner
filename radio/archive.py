@@ -135,13 +135,13 @@ class Archive:
         try:
             fcntl.flock(self._directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
             index = self._dir / "index.sqlite3"
-            self.ensure_current()
+            self.ensure_private()
             with _file(index, os.O_RDWR | os.O_CREAT, self._directory):
                 pass  # ensure mode 0600 independently of the caller's umask
-            self.ensure_current()
+            self.ensure_private()
             self._db = sqlite3.connect(index, check_same_thread=False)
             try:
-                self.ensure_current()
+                self.ensure_private()
                 self._initialize()
             except BaseException:
                 self._db.close()
@@ -169,12 +169,33 @@ class Archive:
                    count(*) FILTER (WHERE state='damaged') FROM calls
         """).fetchone()
 
+    def _current(self) -> os.stat_result:
+        info = self._dir.lstat()
+        if not os.path.samestat(info, os.fstat(self._directory)):
+            raise OSError("Archive directory unavailable")
+        return info
+
     def ensure_current(self) -> None:
         """A path on a different mount cannot supply evidence about this index."""
-        current = self._dir.lstat()
-        if (not os.path.samestat(current, os.fstat(self._directory))
-                or current.st_uid != os.geteuid() or current.st_mode & 0o077):
-            raise OSError("Archive directory unavailable")
+        self._current()
+
+    def exposed(self) -> bool:
+        """Report the same directory with looser access than startup requires."""
+        try:
+            info = self._current()
+        except OSError:
+            return False  # reported as unavailable storage instead
+        return info.st_uid != os.geteuid() or bool(info.st_mode & 0o077)
+
+    def ensure_private(self) -> None:
+        """Permanent decisions also need a tree that no other account can alter.
+
+        Recording and playback only need the same directory. A permission
+        change while running must not cost the owner every later call.
+        """
+        info = self._current()
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise PermissionError("Archive directory is not private")
 
     def _wav(self, id: str) -> Path:
         if not isinstance(id, str) or not re.fullmatch("[0-9a-f]{32}", id):
@@ -185,7 +206,7 @@ class Archive:
         """Finish the publish step, salvaging whole samples from partial payloads."""
         size, state = 0, "damaged"
         flags = json.loads(row["flags"]) + ["interrupted"]
-        self.ensure_current()
+        self.ensure_private()
         try:
             with _file(self._wav(row["id"]), os.O_RDWR, self._directory) as fd:
                 size = os.fstat(fd).st_size
@@ -204,7 +225,7 @@ class Archive:
         except FileNotFoundError:
             pass  # interrupted between the metadata commit and exclusive creation
         os.fsync(self._directory)
-        self.ensure_current()
+        self.ensure_private()
         with self._db as db:
             db.execute("UPDATE calls SET size=?, state=?, flags=? WHERE id=?",
                        (size, state, json.dumps(flags), row["id"]))
@@ -351,11 +372,11 @@ class Archive:
         name = self._wav(id).name
         with self._lock:
             try:
-                self.ensure_current()
+                self.ensure_private()
                 try:
                     os.stat(name, dir_fd=self._directory, follow_symlinks=False)
                 except FileNotFoundError:
-                    self.ensure_current()
+                    self.ensure_private()
                     return True
             except OSError:
                 return False

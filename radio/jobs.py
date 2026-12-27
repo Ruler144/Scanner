@@ -711,9 +711,9 @@ class Jobs:
     def _valid_source(self, row, *, selected=False):
         """Never make a positive or negative decision from a substituted tree."""
         try:
-            self.archive.ensure_current()
+            self.archive.ensure_private()
             clip = self._verify_source(row, selected)
-            self.archive.ensure_current()
+            self.archive.ensure_private()
             return clip
         except (OSError, sqlite3.Error):
             self._source_fault()
@@ -914,7 +914,7 @@ class Jobs:
 
     def _revoke_source(self, row):
         try:
-            self.archive.ensure_current()
+            self.archive.ensure_private()
         except OSError:
             raise SourceUnavailable from None
         with self.db:

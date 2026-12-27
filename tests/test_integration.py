@@ -282,6 +282,29 @@ class IntegrationTests(IsolatedAsyncioTestCase):
             self.assertEqual((await client.get("/api/audio/" + first)).content, original)
             self.assertEqual((await client.get("/api/admin")).json()["storage"]["count"], 2)
 
+    async def test_looser_folder_permissions_warn_without_losing_calls(self):
+        await self.start()
+        async with self.client() as client:
+            headers = await self.login(client)
+            archive = self.app.state.archive
+            folder = archive._dir
+            self.assertFalse((await client.get("/api/status")).json()["exposed"])
+            folder.chmod(0o750)
+            try:
+                self.send("status", NORTH.xml())
+                self.send("audio", PCM)
+                self.send("status", EAST.xml())
+                await self.wait_for(saved=1, dropped=0, write_errors=0)
+                self.assertTrue((await client.get("/api/status")).json()["exposed"])
+                self.assertTrue((await client.get("/api/admin")).json()["exposed"])
+                key = (await client.get("/api/calls")).json()[0]["id"]
+                self.assertEqual((await client.get("/api/audio/" + key)).status_code, 200)
+                mark = await client.post("/api/bookmark/" + key, headers=headers, json={"value": True})
+                self.assertEqual(mark.status_code, 200)
+            finally:
+                folder.chmod(0o700)
+            self.assertFalse((await client.get("/api/status")).json()["exposed"])
+
     async def test_quota_rejection_keeps_live_and_allows_next_fitting_call(self):
         await self.start(budget=1 << 20)
         async with self.client() as client:

@@ -239,6 +239,23 @@ class LifecycleTests(unittest.TestCase):
                 nas.main()
             self.assertFalse(self.stops)
 
+    def test_symlink_to_this_folder_is_the_same_owner(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        alias, dangling, other = root / "alias", root / "dangling", root / "other"
+        alias.symlink_to(deploy.PROJECT)
+        dangling.symlink_to(root / "missing")
+        other.mkdir()
+        self.add("radio", "demo", folder=alias)
+        nas.main()
+        self.assertEqual(self.stops, [("demo", False, {"radio"})])
+        for folder in (dangling, other):
+            self.items.clear()
+            self.stops.clear()
+            self.add("radio", "demo", folder=folder)
+            with self.assertRaisesRegex(nas.Problem, "different folder"):
+                nas.main()
+            self.assertFalse(self.stops)
+
     def test_switch_or_disable_ai_stops_old_services_before_firewall(self):
         for source, target, names, ai in (
                 ("demo", "hardware", ["radio", "worker"], True),

@@ -197,6 +197,30 @@ class RecoveryTests(unittest.TestCase):
         self.assertTrue(self.jobs.transcript(self.key)["removed"])
         self.assertTrue(self.jobs.suppressed(DAY))
 
+    def test_exposed_directory_withholds_text_and_defers_every_revocation(self):
+        self.complete()
+        before = self.jobs.transcript(self.key)
+        path = self.archive.path(self.key)
+        original = path.read_bytes()
+        for mode in (0o750, 0o770, 0o701):
+            for change in ("none", "altered", "unlinked"):
+                with self.subTest(mode=oct(mode), change=change):
+                    path.parent.chmod(mode)
+                    try:
+                        if change == "altered":
+                            path.write_bytes(original[:-2] + b"ab")
+                        elif change == "unlinked":
+                            path.unlink()
+                        self.jobs.next_sweep = self.jobs.sweep = 0
+                        self.jobs.tick()
+                        with self.assertRaises(OSError):
+                            self.jobs.transcript(self.key)
+                        self.assertFalse(self.jobs.suppressed(DAY))
+                    finally:
+                        test_jobs.private(path, original)
+                        path.parent.chmod(0o700)
+                    self.assertEqual(self.jobs.transcript(self.key), before)
+
     def test_directory_swap_during_digest_or_staging_never_reads_the_substitute(self):
         self.complete()
         before = self.jobs.transcript(self.key)

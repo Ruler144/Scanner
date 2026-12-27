@@ -76,6 +76,14 @@ SCANNER_HELP = ("Configure both addresses with sudo python3 tools/nas.py scanner
                 "--scanner-ip SCANNER_IP --nas-ip NAS_IP")
 
 
+def same_folder(path):
+    """Compose records the path as typed, which can be a symlink to this folder."""
+    try:
+        return bool(path) and os.path.samefile(path, deploy.PROJECT)
+    except OSError:
+        return False
+
+
 def active_services():
     """Return live recorder/worker IDs and modes, excluding setup and probe runs."""
     ids = docker("ps", "--all", "--quiet", "--no-trunc",
@@ -94,7 +102,7 @@ def active_services():
             continue
         # Compose selects by project and service. A colliding project name
         # from another checkout must never authorize a stop or a replacement.
-        if labels.get("com.docker.compose.project.working_dir") != str(deploy.PROJECT):
+        if not same_folder(labels.get("com.docker.compose.project.working_dir")):
             raise Problem("A different folder owns the sds-private project. Check Docker before continuing.")
         if item["State"]["Status"] in ("created", "exited", "dead"):
             continue

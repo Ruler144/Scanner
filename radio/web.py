@@ -109,7 +109,7 @@ def create_app(config: Config) -> FastAPI:
 
     @app.get("/api/status")
     def status():
-        return app.state.recorder.snapshot()
+        return dict(app.state.recorder.snapshot(), exposed=app.state.archive.exposed())
 
     @app.get("/api/admin")
     def admin():

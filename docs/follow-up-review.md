@@ -44,6 +44,13 @@ Switching modes, dropping AI or restarting with an orphan now stops the previous
 
 **Verification.** The settings tests exercised both address fields independently with missing, blank, whitespace, malformed, unspecified, public, link-local, loopback, shared, IPv6, .0, .255 and duplicate addresses. Mocks checked that invalid input could not contact the scanner, run Docker, alter firewall rules, invoke owner setup or start or stop a service. Separate tests cover missing configuration files, incompatible settings and withdrawal of both confirmations after address changes.
 
+## Independent review additions
+
+A second review of a525e12 reproduced all four original findings on a8e2ccd and confirmed the repairs. It found two problems in the repairs and corrected them.
+
+- **A permission change stopped recording.** The new directory check also required mode 0700 before every write. If the archive folder's access was loosened while Relay ran, every later call was dropped. Recording, playback, bookmarks and capacity now require only the same directory. The console shows a warning until the folder is private again. Startup still refuses a folder that is not private. Verifying, showing or permanently revoking transcripts still requires the same directory with private access, so nothing is deleted on the evidence of a folder that others could alter.
+- **Stop could refuse its own containers.** Compose records the folder path as typed. Starting Relay through a symlink made `nas.py stop` report a different owner and leave the services running. Folders are now compared by identity. Missing and different folders are still refused.
+
 ## Files changed
 
 | Area | Paths |
