@@ -73,12 +73,21 @@ The first line only saves the addresses. The second applies and tests the firewa
 |---|---|
 | Start again after the NAS restarts | `python3 tools/nas.py start hardware` or `start demo` |
 | Stop, keeping everything | `python3 tools/nas.py stop` |
-| Update | Stop, [back up](backups.md), repeat the `curl`, `tar` and `chmod` lines, then repeat `install` |
+| Update | Stop, [back up](backups.md), repeat the `curl`, `tar` and `chmod` lines, repeat `install`, then [return to the mode you use](#after-an-update) |
 
 - **Stop from the original installation folder.** A symlink to that folder also works. The command checks both the recorder and the optional worker, even if one already exited. It verifies shutdown and keeps stopped containers and data. If it reports an ownership conflict, check which folder created the project before continuing. The separate Docker app projects use their own controls.
 - **After a restart, run the start command.** Firewall rules do not survive a restart. The real scanner mode never starts by itself. The demo does, still blocked from making outgoing connections by its own filter, but without the extra firewall until you run the command.
 - **Recordings stop when their space is full.** Nothing is deleted automatically. The installer sets aside up to 50 GiB, about 38 days of nonstop audio, for real recordings. The demo uses 2 GiB. Change it with `--budget-gib` on the `scanner` command.
 - Recordings live in `/volume1/relay-data`. Do not share that folder in UGOS.
 - Turn SSH off again in Control Panel when you are done.
+
+### After an update
+
+`install` always ends in the demo when Relay was stopped first. **The demo looks healthy but records nothing real.** To go back to recording the scanner:
+
+1. Run `python3 tools/nas.py start hardware`. Add `--ai` if you use local transcription. It checks the saved NAS address and the audio port before it stops anything, then tests the firewall again.
+2. Open Relay and check that **Simulated traffic** is gone from the top and that the scanner shows **Connected**.
+3. If you use transcription, open **Administration** and check that the verified models are listed. Reload every tab that was open before the update.
+4. Wait for a real call you are allowed to record. Play it in **History**, then check that **Last finalized this run** in Administration shows its time.
 
 [What was tested, and what still needs your NAS and scanner](nas-review.md)

@@ -231,6 +231,28 @@ class PollTests(TestCase):
         self.assertTrue(any(live[260*16:500*16]))
         self.assertFalse(any(live[500*16:]))
 
+    def test_faint_sound_after_the_end_delay_waits_for_the_next_report(self):
+        # Marker B is quieter than either recording threshold, and starts
+        # between the end delay of A and the report that places it.
+        faint = {0xf4: 88, 0xf8: 56}
+        excluded = A.xml().replace(b"<Property ", b'<Property Encrypted="yes" ')
+        for marker, level in faint.items():
+            for following in (B.xml(), B.xml(True), excluded, None):
+                for pre in (0, .24):
+                    with self.subTest(level=level, following=following, pre=pre):
+                        reports = {ms: A.xml(quiet=ms >= 500) for ms in range(0, 1000, 250)}
+                        if following:
+                            reports[1000] = following
+                        self.assertEqual(samples(decode_ulaw(bytes([marker]))), [level])
+                        _, _, clips = render(reports, [("A", 0, 260), ("B", 760, 1000)],
+                                             (DEFAULT_MARKERS[0], marker), pre=pre)
+                        known = [samples(pcm) for row, pcm in clips if row["talkgroup"]]
+                        self.assertEqual(sum(part.count(DEFAULT_AMPLITUDES[0]) for part in known), 2080)
+                        for row, pcm in clips:
+                            if level in samples(pcm):
+                                self.assertNotEqual(following, excluded)
+                                self.check_uncertain(row)
+
     def test_offsets_drop_reorder_and_conventional_switches(self):
         for before, after in ((CREEK, A), (A, CREEK), (A, B)):
             for ms in (213, 277, 500):

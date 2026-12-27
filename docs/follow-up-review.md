@@ -53,6 +53,18 @@ A second review of a525e12 reproduced all four original findings on a8e2ccd and 
 - **A refused request could still take effect.** With the first correction above in place, Transcribe or Retry in a loosened folder saved the change and then returned 503. After the folder was private again, removed or failed work ran without a new request. Both now fail before anything changes. Calls recorded meanwhile are picked up automatically later.
 - **An old stopped container could block Stop.** A stopped container left by another folder made `nas.py stop` refuse to stop a live service of its own. Stop now ignores containers that are not running. It still refuses if another folder's container is active, and Start still refuses either way because it could replace the leftover.
 
+### Third review, of 5424b65
+
+Eight supplied checks failed on 5424b65 and were judged correct. All pass now, with revision fields added to their requests where the interface gained them.
+
+- **Faint sound could be credited to the wrong channel.** After the end delay, sound below the recording threshold was assigned to the previous channel before the next report arrived. The next report could name another channel or an exclusion. Only exact digital silence now closes a recording early. This is in the recorder itself and predates this branch.
+- **A saved request was reported as failed.** If only the Daily database was unavailable, Transcribe, Retry, Cancel, Remove, corrections and settings were saved but returned 503. They are now accepted, with a visible warning and a durable retry.
+- **A failed Generate lifted a report removal.** The new request is now stored first and the block is lifted last. A failure or a crash between the two keeps the day blocked.
+- **Old forms could override newer decisions.** Settings and schedule share one revision, and report removal and generation are bound to the report on screen. Missing revisions return 422 and old ones 409.
+- **Optional work could delay the final recording.** Shutdown now tells Daily and the worker queue to stop without waiting, saves the last call, and only then waits for them.
+- **Start did not recheck the NAS address.** `nas.py start hardware` now confirms that the saved address is still on this NAS and that UDP 41000 is free, or held by Relay itself, before it stops a service or changes the firewall.
+- **The update guide ended in the demo.** It now explains how to return to real recording and confirm it.
+
 ## Files changed
 
 | Area | Paths |

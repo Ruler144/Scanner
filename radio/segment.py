@@ -301,7 +301,9 @@ class Segmenter:
         if self.state != "stale" and now - self._last_status >= STALE:
             self._transition(Snapshot(Channel(), "stale"), now)
         if self._clip and self._quiet_since is not None and now - self._quiet_since >= self._delay:
-            if not any(_signal(f, self.state) for f in self._pending):
+            # Sound below the recording threshold still needs a second report.
+            # It may belong to the next channel or precede an exclusion.
+            if not any(any(f.pcm) for f in self._pending):
                 self._resolve(None, now)
                 self._expire_tail(now)
         self._last_audio = now

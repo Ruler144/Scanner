@@ -373,8 +373,7 @@ class RecoveryTests(unittest.TestCase):
         # Even an unselected span can change the ranking of every selection.
         self.complete(selection=())
         with patch.object(self.jobs, "_changed", side_effect=OSError):
-            with self.assertRaises(OSError):
-                self.jobs.correct(self.key, 1, "Dispatch", self.jobs.transcript(self.key)["revision"])
+            self.jobs.correct(self.key, 1, "Dispatch", self.jobs.transcript(self.key)["revision"])
         self.restart()
         self.assertEqual(self.jobs.transcript(self.key)["segments"][1]["text"], "Dispatch")
         self.assertNotEqual(self.report()["summary"]["state"], "complete")
@@ -411,8 +410,8 @@ class RecoveryTests(unittest.TestCase):
             self.daily.remove(day)
             raise OSError
         self.jobs.on_remove = interrupted
-        with self.assertRaises(OSError):
-            perform(self.jobs, self.key, "remove")
+        self.assertTrue(perform(self.jobs, self.key, "remove")["removed"])
+        self.assertTrue(self.jobs.report_pending(DAY))
         self.restart()
         self.jobs.tick()
         self.assertFalse(self.jobs.report_pending(DAY))

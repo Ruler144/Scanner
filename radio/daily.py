@@ -218,10 +218,13 @@ class Daily:
         with self.jobs.lock:
             if not self.jobs.settings["summary"] or self.jobs.settings["mode"] == "off":
                 raise ValueError("Enable summaries first")
-            self.jobs.allow_summaries(day)
             self.jobs.begin_report(day)
             with private_db(self.path) as db:
                 self._request(db, day, True)
+            # Lift an earlier removal last. If the request could not be saved,
+            # or Relay stops in between, the day stays blocked and the unused
+            # request is discarded on the next pass.
+            self.jobs.allow_summaries(day)
         self.wake.set()
 
     def _run(self):
@@ -475,6 +478,13 @@ class Daily:
                 return result
         return None
 
+    def revision(self, day, row=None):
+        """Identify the report an owner saw: its request and published version."""
+        with self.jobs.lock:
+            row = row or self._report(day)
+            seen = [row["request_id"], row["version"]] if row else [self.jobs.suppressed(day)]
+            return hashlib.sha256(json.dumps([day, self.jobs.scope, *seen]).encode()).hexdigest()
+
     def view(self, day, filters=None, offset=0):
         # Bound work across tabs. This path never touches the capture thread.
         if not self.render_lock.acquire(blocking=False):
@@ -554,7 +564,8 @@ class Daily:
         summary = {k: row[k] if row else 0 for k in (
             "sent", "batches", "failed", "completed", "version", "sources", "partial", "ranked",
             "omitted", "abstentions")}
-        summary.update(state=row["state"] if row else "idle", highlights=highlights)
+        summary.update(state=row["state"] if row else "idle", highlights=highlights,
+                       revision=self.revision(day, row) if self.jobs else "")
         return dict(day=day, start=start, end=end, today=day == chicago().date().isoformat(),
                     count=count, total=total, seconds=samples/8000, bookmarked=bookmarks,
                     crossing=crossing, flagged=flagged, categories=categories, full_categories=full_categories,

@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from radio.archive import Archive
 from radio.auth import setup
 from radio.config import Config
 from radio.daily import Daily, boundaries
@@ -71,8 +72,19 @@ class FeatureAccess(unittest.TestCase):
         self.headers = {**WRITES, "X-CSRF-Token": response.json()["csrf"]}
         return response.headers["set-cookie"].split(";", 1)[0]
 
+    def seen(self, path, day=DAY):
+        """The revision a freshly loaded form or report would submit."""
+        if path.startswith("ai/"):
+            view = self.api("ai")
+        else:
+            view = self.api("daily", {"day": day})["summary"]
+        return view.get("revision") or "0" * 64
+
     def api(self, path, body=None, code=200, headers=None):
         route = "/api/" + path
+        if (path in ("ai/settings", "ai/schedule", "daily/generate", "daily/remove")
+                and code not in (401, 403) and "revision" not in body):
+            body = body | {"revision": self.seen(path, body.get("day"))}
         options = dict(headers=self.headers if headers is None else headers)
         result = (self.client.get(route, **options) if body is None
                   else self.client.post(route, json=body, **options))
@@ -191,13 +203,46 @@ class FeatureAccess(unittest.TestCase):
         private(self.results / job.name, json.dumps(result).encode())
         self.state.jobs.tick()
 
+    def test_shutdown_saves_the_last_call_before_waiting_for_optional_work(self):
+        self.start()
+        recorder, daily, jobs = self.state.recorder, self.state.daily, self.state.jobs
+        archive = self.root / "demo" / "archive"
+        recorder.connection(True)
+        recorder.status(NORTH.xml())
+        recorder.audio(b"\x11\x04" * 800)
+        save, order = recorder.archive.save, []
+
+        def slow_save(clip):
+            # Optional work has already been told to stop, without a wait.
+            order.append((daily.stop.is_set(), jobs.stop.is_set()))
+            time.sleep(.1)
+            return save(clip)
+
+        def stalled(close, name):
+            def wait():
+                order.append((name, recorder.writer.is_alive(), len(list(archive.glob("*.wav")))))
+                close()
+                raise OSError("optional cleanup failed")
+            return wait
+
+        with (patch.object(recorder.archive, "save", side_effect=slow_save),
+              patch.object(daily, "close", stalled(daily.close, "daily")),
+              patch.object(jobs, "close", stalled(jobs.close, "jobs"))):
+            self.client.__exit__(None, None, None)
+        # The fixture call and the last call are both on disk before either wait.
+        self.assertEqual(order, [(True, True), ("daily", False, 2), ("jobs", False, 2)])
+        restarted = Archive(self.root / "demo", "demo", 64 << 20, 0)
+        self.addCleanup(restarted.close)
+        self.assertEqual(restarted.stats(0)["count"], 2)
+
     def test_failed_disable_cannot_rearm_schedule_on_next_enable(self):
         self.start()
         self.login()
         self.api("ai/settings", {"mode": "demand", "summary": True})
         self.api("ai/schedule", {"enabled": True, "clock": "03:00"})
         with patch.object(self.state.daily, "clear", side_effect=OSError(PHRASE)):
-            self.api("ai/settings", {"summary": False}, code=503)
+            # The change is saved, so it must not be reported as refused.
+            self.assertFalse(self.api("ai/settings", {"summary": False})["settings"]["summary"])
             self.api("ai/settings", {"summary": True}, code=503)
             self.assertFalse(self.api("ai")["settings"]["summary"])
         status = self.api("ai/settings", {"summary": True})

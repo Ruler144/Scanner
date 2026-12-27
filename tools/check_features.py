@@ -450,6 +450,51 @@ def backfill(page, selector, first, last, count, before_confirm=None, stale=Fals
         page.remove_listener("dialog", accept)
 
 
+def check_stale_forms(page, fixture):
+    """A report and a settings form that a second tab has since replaced."""
+    daily, jobs = fixture.state.daily, fixture.peer.jobs
+    old = reload_day(page)["summary"]
+    other = page.context.new_page()
+    try:
+        other.goto(fixture.origin)
+        section(other, "daily")
+        open_day(other, fixture)
+        generate(other)
+        advance(daily)
+        new = reload_day(other)["summary"]
+        assert new["state"] == "complete" and new["revision"] != old["revision"]
+        with page.expect_response(lambda r: r.url.endswith("/api/daily/remove")) as refused:
+            confirm(page, "#forgetDay")
+        assert refused.value.status == 409
+        expect(page.locator("#dayHelp")).to_contain_text("Nothing changed")
+        expect(page.locator("#forgetDay")).to_be_disabled()
+        assert daily.view(fixture.day)["summary"]["revision"] == new["revision"]
+        assert reload_day(page)["summary"]["revision"] == new["revision"]
+        expect(page.locator("#forgetDay")).to_be_enabled()
+
+        section(page, "admin")
+        expect(page.locator("#pauseJobs")).to_have_text("Pause processing")
+        section(other, "admin")
+        other.locator("#pauseJobs").click()
+        expect(other.locator("#pauseJobs")).to_have_text("Resume processing")
+        before = dict(jobs.settings)
+        page.locator("#speechMode").select_option("all")
+        with page.expect_response(lambda r: r.url.endswith("/api/ai/settings")) as refused:
+            page.locator("#saveAI").click()
+        assert refused.value.status == 409
+        expect(page.locator("#aiNote")).to_contain_text("Settings changed since this page loaded")
+        assert jobs.settings == before and before["paused"]
+        page.locator("#checkAI").click()
+        expect(page.locator("#pauseJobs")).to_have_text("Resume processing")
+        expect(page.locator("#speechMode")).to_have_value("demand")
+        page.locator("#pauseJobs").click()
+        expect(page.locator("#pauseJobs")).to_have_text("Pause processing")
+    finally:
+        other.close()
+    section(page, "daily")
+    print("PASS stale report removal and settings form refused, newer decisions kept")
+
+
 def check_stale_tab(page, fixture):
     page.locator("#applied button").click()
     expect(page.locator(".call")).to_have_count(4)
@@ -719,6 +764,7 @@ def check_enabled(page, fixture):
     page.locator("#close").click()
     expect(sources.first).to_be_visible()
     page.locator("#timeline summary").click()
+    check_stale_forms(page, fixture)
     check_scopes(page, fixture)
     details(page, fixture.first)
     expect(page.locator("#transcript")).to_contain_text(CORRECTION)

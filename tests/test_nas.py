@@ -302,10 +302,34 @@ class LifecycleTests(unittest.TestCase):
                 with (patch.object(deploy, "read_settings", return_value=values),
                       patch.object(nas, "load", return_value=values),
                       patch.object(deploy, "require_cgroups"),
+                      patch.object(nas, "port_free", return_value=True),
                       patch.object(nas, "apply_firewall", side_effect=firewall),
                       self.assertRaisesRegex(nas.Problem, "end preflight test")):
                     nas.start(target, ai)
                 self.assertEqual(self.stops, [(source, True, set(names))])
+
+    def test_obsolete_address_or_busy_audio_port_is_found_before_any_change(self):
+        values = dict(RADIO_ORIGIN=ORIGIN, SCANNER_IP="10.0.0.5", NAS_LAN_IP="10.0.0.4",
+                      RADIO_FIREWALL_CONFIRMED="no", RADIO_CLEAR_ONLY_CONFIRMED="no")
+        cases = (("demo", {0, nas.RTP_PORT}, "no longer an address"),
+                 ("demo", {nas.RTP_PORT}, "Another program uses UDP port"),
+                 ("hardware", {0, nas.RTP_PORT}, "no longer an address"),
+                 # Relay itself holds the port when restarting the same mode.
+                 ("hardware", {nas.RTP_PORT}, "reached the firewall"))
+        for running, busy, message in cases:
+            with self.subTest(running=running, busy=busy):
+                self.items.clear()
+                self.stops.clear()
+                self.add("radio", running)
+                with (patch.object(deploy, "read_settings", return_value=values),
+                      patch.object(nas, "load", return_value=values),
+                      patch.object(deploy, "require_cgroups"),
+                      patch.object(nas, "port_free", side_effect=lambda kind, ip, port: port not in busy),
+                      patch.object(nas, "apply_firewall", side_effect=nas.Problem("reached the firewall")) as firewall,
+                      self.assertRaisesRegex(nas.Problem, message)):
+                    nas.start("hardware")
+                self.assertFalse(self.stops)
+                self.assertEqual(firewall.called, message == "reached the firewall")
 
 
 class HostTests(unittest.TestCase):

@@ -1,5 +1,6 @@
 "use strict";
 let processingRequest = 0, transcriptRequest = 0, pollTranscript;
+let settingsRevision = "";
 const bytes = n => (n / 1048576).toLocaleString("en-US", {maximumFractionDigits:2}) + " MiB";
 function clearPrivateViews() {
   processingRequest++;
@@ -110,6 +111,7 @@ async function processingView() {
     $("aiOptions").hidden = !a.enabled;
     if (!a.enabled) return;
     const s = a.settings;
+    settingsRevision = a.revision;
     $("speechMode").value = s.mode;
     $("speechModel").value = s.model;
     $("selections").replaceChildren();
@@ -143,15 +145,20 @@ async function processingView() {
   }
 }
 async function saveProcessing(settings, schedule) {
-  const session = csrf;
+  // One save at a time. The next one needs the revision this one returns.
+  const session = csrf, pause = $("pauseJobs"), blocked = pause.disabled;
+  $("saveAI").disabled = pause.disabled = true;
   try {
-    await request("ai/settings", settings);
+    const saved = await request("ai/settings", {...settings, revision:settingsRevision});
     if (!csrf || csrf !== session) return;
-    if (schedule) await request("ai/schedule", schedule);
+    if (schedule) await request("ai/schedule", {...schedule, revision:saved.revision});
     await processingView();
-  } catch {
-    label("aiNote","Could not save all settings. Check channel choices, hours and processing mode. Refresh to verify.","fail");
-  }
+  } catch (error) {
+    pause.disabled = blocked;
+    label("aiNote",error.message === "409" ?
+      "Settings changed since this page loaded. Not everything was saved. Refresh, review the current settings and try again." :
+      "Could not save all settings. Check channel choices, hours and processing mode. Refresh to verify.","fail");
+  } finally { $("saveAI").disabled = false; }
 }
 $("checkAI").onclick = processingView;
 $("aiConfig").onsubmit = event => {
@@ -174,7 +181,7 @@ $("aiConfig").onsubmit = event => {
       label("selectionHint","Add at least one complete, unique channel. Check spacing and use a frequency up to 2000000000 Hz.","warn");
       return;
     }
-    if (new TextEncoder().encode(JSON.stringify(settings)).length > 4096) {
+    if (new TextEncoder().encode(JSON.stringify({...settings, revision:settingsRevision})).length > 4096) {
       label("selectionHint","This list exceeds the 4 KiB request limit. Remove some entries before saving.","warn");
       return;
     }

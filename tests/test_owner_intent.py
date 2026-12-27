@@ -3,11 +3,13 @@ import sqlite3
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from threading import Barrier
 from unittest.mock import patch
 
 from tests.actions import perform
+from radio.health import private_db
 from radio.jobs import Conflict, PREVIEW_LIMIT, PREVIEW_SECONDS
 from radio.model import Channel, Clip
 from tests import test_feature_access as web, test_jobs as j
@@ -132,6 +134,112 @@ class OwnerAPI(unittest.TestCase):
                 self.assertCountEqual(threads.map(submit, range(2)), [200, 409])
         self.assertTrue(f.api(f.path)["removed"])
         self.assertEqual(f.state.jobs.status()["backlog"], 0)
+
+    @contextmanager
+    def daily_unavailable(self):
+        path = self.f.state.daily.path
+        path.chmod(0o640)
+        try:
+            yield
+        finally:
+            path.chmod(0o600)
+
+    def make_report(self):
+        f = self.f
+        f.api("ai/settings", {"summary": True})
+        if f.api(f.path)["state"] != "usable":
+            f.act("queue")
+            f.worker_result([dict(web.SPAN, text="Request assistance")])
+        f.api("daily/generate", {"day": web.DAY})
+        f.state.daily.tick()
+        if list(f.inbox.glob("*.json")) or f.state.jobs.status()["backlog"]:
+            f.worker_result([0])
+        with private_db(f.state.daily.path) as db:
+            db.execute("UPDATE reports SET due=0")
+        f.state.daily.tick()
+        view = f.api("daily", {"day": web.DAY})
+        self.assertEqual((view["summary"]["state"], len(view["items"])), ("complete", 1))
+        return view["summary"]["revision"]
+
+    def test_saved_request_is_accepted_while_the_daily_refresh_waits(self):
+        f = self.f
+        f.api("ai/settings", {"summary": True})
+        f.act("queue")
+        removed = f.act("remove")
+        with self.daily_unavailable():
+            accepted = f.act("queue", seen=removed)
+            self.assertEqual((accepted["state"], accepted["removed"]), ("pending", False))
+            self.assertIn("refresh delayed", f.state.jobs.status()["error"])
+            self.assertTrue(f.state.jobs.report_pending(web.DAY))
+            f.state.jobs.tick()
+            self.assertIn("refresh delayed", f.state.jobs.status()["error"])
+        f.state.jobs.tick()
+        self.assertFalse(f.state.jobs.report_pending(web.DAY))
+        self.assertEqual(f.state.jobs.status()["error"], "")
+        self.assertEqual(f.api(f.path), accepted)
+
+    def test_failed_or_interrupted_generate_keeps_the_day_blocked(self):
+        f = self.f
+        day = {"day": web.DAY}
+        self.make_report()
+        f.api("daily/remove", day)
+        jobs, daily = f.state.jobs, f.state.daily
+        removed = f.api("daily", day)["summary"]["revision"]
+        f.api("ai/schedule", dict(enabled=True, clock="00:15"))
+        with self.daily_unavailable():
+            f.api("daily/generate", day | {"revision": removed}, 503)
+        self.assertTrue(jobs.suppressed(web.DAY))
+        # Stop after the request is stored but before the block is lifted.
+        with patch.object(jobs, "allow_summaries", side_effect=OSError):
+            f.api("daily/generate", day | {"revision": removed}, 503)
+        self.assertTrue(jobs.suppressed(web.DAY))
+        daily.tick(now=web.END + 3600)
+        daily.tick(now=web.END + 3600)
+        jobs.tick()
+        self.assertFalse(list(f.inbox.glob("*.json")))
+        with private_db(daily.path) as db:
+            self.assertFalse(db.execute("SELECT * FROM reports").fetchall())
+        self.make_report()
+        self.assertFalse(jobs.suppressed(web.DAY))
+
+    def test_old_report_view_cannot_remove_or_revive_a_newer_decision(self):
+        f = self.f
+        day = {"day": web.DAY}
+        old = self.make_report()
+        f.api("daily/remove", day)
+        f.api("daily/remove", day | {"revision": old}, 409)
+        f.api("daily/generate", day | {"revision": old}, 409)
+        self.assertTrue(f.state.jobs.suppressed(web.DAY))
+        new = self.make_report()
+        self.assertNotEqual(new, old)
+        for action in ("remove", "generate"):
+            f.api("daily/" + action, day | {"revision": old}, 409)
+        self.assertEqual(f.api("daily", day)["summary"]["revision"], new)
+        f.api("daily/generate", day | {"revision": new})
+        f.api("daily/generate", day | {"revision": new}, 409)  # double click
+
+    def test_old_settings_form_cannot_reenable_processing(self):
+        f = self.f
+        f.api("ai/settings", dict(mode="all", summary=True))
+        f.api("ai/schedule", dict(enabled=True, clock="00:15"))
+        old = f.api("ai")
+        fields = {k: old["settings"][k] for k in ("mode", "summary", "model", "idle_start", "idle_end")}
+        off = f.api("ai/settings", dict(mode="off"))
+        for path, body in (("ai/settings", fields), ("ai/settings", {"paused": False}),
+                           ("ai/schedule", dict(enabled=True, clock="01:05"))):
+            f.api(path, body | {"revision": old["revision"]}, 409)
+        now = f.api("ai")
+        self.assertEqual((now["settings"], now["schedule"], now["revision"]),
+                         (off["settings"], off["schedule"], off["revision"]))
+        self.assertEqual((now["settings"]["mode"], now["schedule"]["enabled"]), ("off", False))
+        for path, body in (("ai/settings", fields), ("ai/schedule", dict(enabled=True, clock="01:05"))):
+            response = f.client.post("/api/" + path, headers=f.headers, json=body)
+            self.assertEqual(response.status_code, 422)
+        # A schedule change alone also makes an open settings form old.
+        f.api("ai/settings", dict(mode="demand", summary=True))
+        seen = f.api("ai")["revision"]
+        f.api("ai/schedule", dict(enabled=True, clock="02:00"))
+        f.api("ai/settings", dict(mode="all", revision=seen), 409)
 
     def test_stale_form_rejected_after_moved_or_identical_recreation(self):
         f = self.f

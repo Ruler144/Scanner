@@ -448,6 +448,14 @@ def start(mode, ai=False):
     if ai or mode == "hardware":
         deploy.require_cgroups(env)
     active = active_services()
+    if mode == "hardware":
+        # The saved address can be obsolete after a router change. Find out
+        # before stopping anything that still records.
+        if not port_free(socket.SOCK_DGRAM, pair[1], 0):
+            raise Problem(f"{pair[1]} is no longer an address of this NAS. Nothing was changed. {SCANNER_HELP}")
+        if (active.get("radio", ("",))[0] != "hardware"
+                and not port_free(socket.SOCK_DGRAM, pair[1], RTP_PORT)):
+            raise Problem(f"Another program uses UDP port {RTP_PORT}. Nothing was changed.")
     if (any(owner != mode for owner, _ in active.values())
             or ("worker" in active and (not ai or "radio" not in active))):
         print("Stopping the previous Relay services. Recordings stay on disk.")

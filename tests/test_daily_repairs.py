@@ -173,8 +173,7 @@ class RequestTests(unittest.TestCase):
         old = f.staged()
         # Crash between the authorization commit and cross-database cleanup.
         with patch.object(f.jobs, "_deliver", side_effect=sqlite3.OperationalError):
-            with self.assertRaises(sqlite3.OperationalError):
-                f.jobs.configure(SELECTED)
+            f.jobs.configure(SELECTED)
         self.restart()
         self.assertIsNone(self.daily._report(DAY))
         self.assertTrue(f.jobs.suppressed("2025-02-19"))

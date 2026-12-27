@@ -413,8 +413,8 @@ class JobTests(unittest.TestCase):
         def unavailable(_):
             raise OSError
         self.jobs.on_remove = unavailable
-        with self.assertRaises(OSError):
-            perform(self.jobs, key, "remove")
+        self.assertTrue(perform(self.jobs, key, "remove")["removed"])
+        self.assertIn("refresh delayed", self.jobs.status()["error"])
         self.clean()
         self.assertTrue(self.jobs.transcript(key)["removed"])
         self.jobs.tick()

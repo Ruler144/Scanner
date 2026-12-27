@@ -171,8 +171,7 @@ class BackupTests(unittest.TestCase):
 
             with closing(Jobs(self.data, "demo", archive, self.base / "inbox",
                               self.base / "results", on_change=unavailable)) as jobs:
-                with self.assertRaises(OSError):
-                    jobs.correct(self.key, 0, "Second correction", jobs.transcript(self.key)["revision"])
+                jobs.correct(self.key, 0, "Second correction", jobs.transcript(self.key)["revision"])
                 self.assertTrue(jobs.report_pending(day))
         digest = self.create()
         backup.restore(self.snapshot, self.restored, "demo", digest)

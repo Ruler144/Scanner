@@ -1,6 +1,8 @@
 """Authenticated daily and optional derived-data APIs. Inputs stay in POST bodies."""
 from contextlib import contextmanager, suppress
 from datetime import timedelta
+import hashlib
+import json
 import sqlite3
 from pathlib import Path
 from typing import Literal
@@ -39,7 +41,16 @@ class Backfill(Body):
     confirm: bool = False
 
 
-class Settings(Body):
+class Seen(Body):
+    """The state on screen when the owner decided."""
+    revision: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+class Report(Day, Seen):
+    pass
+
+
+class Settings(Seen):
     mode: Literal["off", "demand", "selected", "all"] | None = None
     model: Literal["tiny.en", "base.en"] | None = None
     selections: list[dict] | None = Field(default=None, max_length=32)
@@ -49,7 +60,7 @@ class Settings(Body):
     idle_end: int | None = None
 
 
-class Schedule(Body):
+class Schedule(Seen):
     enabled: bool
     clock: str
 
@@ -105,12 +116,20 @@ def services(state, directory, config):
                     daily.jobs = None
             yield
         finally:
-            with suppress(Exception):
-                daily.close()
+            # Save the last call first. Optional work gets an early signal to
+            # stop, but must never use up the recorder's shutdown time.
+            daily.stop.set()
+            daily.wake.set()
             if jobs:
+                jobs.stop.set()
+            try:
+                receiver.close()
+            finally:
                 with suppress(Exception):
-                    jobs.close()
-            receiver.close()
+                    daily.close()
+                if jobs:
+                    with suppress(Exception):
+                        jobs.close()
     finally:
         health.close()
 
@@ -139,6 +158,18 @@ def attach(app: FastAPI):
             raise HTTPException(409, "Local processing unavailable")
         return s.jobs
 
+    def settings_revision():
+        """Settings and schedule together. Survives a restart."""
+        jobs = require()
+        with jobs.lock:
+            plan = s.daily.schedule()
+            seen = [jobs.scope, jobs.settings, plan["enabled"], plan["clock"]]
+        return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()
+
+    def unchanged(current, body):
+        if body.revision != current:
+            raise Conflict
+
     @app.get("/api/ai")
     def info():
         today = chicago().date()
@@ -147,33 +178,40 @@ def attach(app: FastAPI):
             return dict(enabled=False, fault=s.ai_fault, **dates)
         try:
             from .contract import ENGINE_VERSION
-            return dict(enabled=True, fault=s.daily.fault, engine=ENGINE_VERSION, schedule=s.daily.schedule(),
-                        **s.jobs.status(), **dates)
+            with s.jobs.lock:
+                return dict(enabled=True, fault=s.daily.fault, engine=ENGINE_VERSION,
+                            schedule=s.daily.schedule(), revision=settings_revision(),
+                            **s.jobs.status(), **dates)
         except (sqlite3.Error, OSError, ValueError):
             return dict(enabled=False, fault=True, **dates)
 
     @app.post("/api/ai/settings")
     def configure(body: Settings):
         with validated():
-            params = body.model_dump(exclude_none=True)
+            params = body.model_dump(exclude={"revision"}, exclude_none=True)
             if params.get("mode") == "off":
                 params["summary"] = False
-            if params.get("summary") and params.get("mode", require().settings["mode"]) == "off":
-                raise ValueError
             jobs = require()
             with jobs.lock:
+                unchanged(settings_revision(), body)
+                if params.get("summary") and params.get("mode", jobs.settings["mode"]) == "off":
+                    raise ValueError
                 if params.get("summary") and not jobs.settings["summary"]:
                     # A prior failed clear must not silently re-arm an old schedule.
                     s.daily.clear()
                 status = jobs.configure(params)
                 if not status["settings"]["summary"]:
-                    s.daily.clear()
+                    # Already off and saved. Old reports are hidden, and turning
+                    # summaries on again requires this same clear to succeed.
+                    with suppress(OSError, sqlite3.Error):
+                        s.daily.clear()
             return info()
 
     @app.post("/api/ai/schedule")
     def schedule(body: Schedule):
         with validated():
             with require().lock:
+                unchanged(settings_revision(), body)
                 if body.enabled and not require().settings["summary"]:
                     raise ValueError
                 return s.daily.schedule(body.enabled, body.clock)
@@ -222,18 +260,23 @@ def attach(app: FastAPI):
             return view
 
     @app.post("/api/daily/generate")
-    def generate(body: Day):
+    def generate(body: Report):
         with validated():
             status = require().status()
             if (not status["settings"]["summary"] or status["settings"]["mode"] == "off"
                     or "qwen" not in status["models"] or status["limited"]):
                 raise HTTPException(409, "Enable local summaries and verify worker and storage")
-            s.daily.generate(body.day)
+            boundaries(body.day)
+            with require().lock:
+                unchanged(s.daily.revision(body.day), body)
+                s.daily.generate(body.day)
             return {"state": "pending"}
 
     @app.post("/api/daily/remove")
-    def remove(body: Day):
+    def remove(body: Report):
         with validated():
             boundaries(body.day)
-            require().discard_summaries(body.day)
+            with require().lock:
+                unchanged(s.daily.revision(body.day), body)
+                require().discard_summaries(body.day)
             return {"state": "removed"}

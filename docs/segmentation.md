@@ -44,6 +44,8 @@ The optional indicators below are secondary guards, subject to firmware verifica
 6. Keep short pauses together within the end delay, normally 650 ms. After confirmed mute, different explicit active units split the replies. Missing or conflicting units without that evidence clear the stored unit and set `unit_uncertain`. A muted report cannot assign the speaker. A channel change, disconnect, shutdown or 90-second limit ends the current clip.
 7. Capture means an open segment or meaningful audio awaiting decision. Silent packets alone do not count. Uncertainty can remain visible for one second after an ambiguous boundary. Saving and successful persistence are separate writer states.
 
+The end delay can close a recording between reports only when everything since the last report is exact digital silence. Fainter sound than the recording threshold is still sound. It may belong to the next channel or come just before an exclusion, so it waits for the next report, normally within 250 ms, or for the 750 ms window. An exclusion discards it. A different channel leaves it unidentified.
+
 ### Stopping and reconnecting
 
 An orderly stop, control disconnect or media error releases permitted packets already accepted by the RTP reorder buffer before closing the recording. This uses the same ordering, duplicate rejection, bounded gap padding and packet flags as a normal timeout. The receiver sends these final samples only to the recording path. It then flushes the segment and clears live audio. On shutdown the writer stays open until the receiver has finished. A ready status exclusion takes priority even if control disconnects at the same time. Excluded packets stay discarded. Each retry gets a fresh decoder and inherits the exclusion latch.

@@ -23,6 +23,7 @@ TIMEOUT = 240
 # A transfer can hold one WAV, its manifest and a result at the same time.
 TRANSFER_MARGIN = 2 << 20
 DB_MARGIN = 3 << 20
+REFRESH_DELAYED = "Daily report refresh delayed. Check storage and permissions."
 PREVIEW_SECONDS = 180
 PREVIEW_SIZE = 512
 PREVIEW_LIMIT = 16
@@ -396,9 +397,9 @@ class Jobs:
             if scope:
                 self.cursor = cursor
                 self.rescan_at = None
-            self._resources()
             for day in revoked:
-                self._deliver(day)
+                self._announce(day)
+            self._resources()
             return self.status()
 
     def _suspend(self):
@@ -622,6 +623,17 @@ class Jobs:
         self._resources()
         self._deliver(day)
 
+    def _announce(self, day):
+        """An owner's change is already durable. A delayed refresh is not a refusal.
+
+        The change marker stays in the database until the report accepts it,
+        including after a restart. Until then no report is shown as current.
+        """
+        try:
+            self._changed(day)
+        except (OSError, sqlite3.Error, ValueError):
+            self.error = REFRESH_DELAYED
+
     def _replay_changes(self):
         rows = self.db.execute("SELECT day FROM report_changes ORDER BY rowid LIMIT 16").fetchall()
         for row in rows:
@@ -629,7 +641,7 @@ class Jobs:
                 self._deliver(row["day"])
             except (OSError, sqlite3.Error, ValueError):
                 # Leave the marker in place and keep the recorder and queue usable.
-                self.error = "Daily report refresh delayed. Check storage and permissions."
+                self.error = REFRESH_DELAYED
                 break
 
     def _purge_summaries(self, day):
@@ -656,7 +668,7 @@ class Jobs:
         with self.lock:
             with self.db:
                 self._suppress(day)
-            self._changed(day)
+            self._announce(day)
 
     def _remove(self, key, day):
         self.db.execute("DELETE FROM edits WHERE source=?", (key,))
@@ -699,8 +711,9 @@ class Jobs:
                 else:
                     raise ValueError("Unknown transcription action")
                 self._mark_changed(day)
-            self._changed(day)
-            return self.transcript(key)
+            self._announce(day)
+            # Requested, cancelled and removed jobs hold no text to verify.
+            return self._stored_view(key, self._speech(key), compact=False)
 
     def _source_fault(self):
         self.source_fault_until = time.monotonic() + 65
@@ -832,7 +845,7 @@ class Jobs:
                        if any(k == key for k, _ in json.loads(row["payload"])["refs"])]
                 db.executemany("DELETE FROM jobs WHERE id=?", ids)
                 self._mark_changed(day)
-            self._changed(day)
+            self._announce(day)
             return self._view(key)
 
     def begin_report(self, day):
